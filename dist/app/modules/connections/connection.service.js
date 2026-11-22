@@ -3,7 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.acceptProxyInviteService = exports.updateConnectionPreauthorizedReleaseService = exports.acceptProxyDirectService = exports.denyProxyDirectService = exports.createProxyConnectionService = exports.sendConnectionRequestService = exports.getConnectionsForUserService = exports.canAddGrantorForProxy = exports.canAddProxyForGrantor = void 0;
+exports.acceptProxyInviteService = exports.updateConnectionPreauthorizedReleaseService = exports.acceptProxyDirectService = exports.denyProxyDirectService = exports.cancelConnectionService = exports.createProxyConnectionService = exports.sendConnectionRequestService = exports.getConnectionsForUserService = exports.canAddGrantorForProxy = exports.canAddProxyForGrantor = void 0;
 const mongoose_1 = require("mongoose");
 const connection_model_1 = __importDefault(require("./connection.model"));
 const user_model_1 = require("../auth/user.model");
@@ -24,9 +24,10 @@ const canAddProxyForGrantor = async (grantorId, proxyUserId) => {
     if (!currentUser) {
         return { ok: false, message: "Current user not found" };
     }
-    const currentProxyCount = Array.isArray(currentUser.proxysetId)
-        ? currentUser.proxysetId.length
-        : 0;
+    const currentProxyCount = await connection_model_1.default.countDocuments({
+        grantorId,
+        status: { $in: ["invited", "active"] },
+    });
     if (currentProxyCount >= 2) {
         return { ok: false, message: "You can only have 2 proxies" };
     }
@@ -158,16 +159,13 @@ exports.canAddGrantorForProxy = canAddGrantorForProxy;
 //       };
 //     }
 //     const proxyUserIds = connections?.map((conn) => conn.proxyUserId).filter(Boolean) || [];
-//     // console.log("Proxy user IDs to fetch profiles for:", proxyUserIds);
 //     // 3) Get profiles whose userID is in proxyUserIds
 //     const proxyProfiles = await ProfileModel.find({
 //       userID: { $in: proxyUserIds },
 //     }).select("userId firstName lastName mainRole address city state");
-//     // console.log("Proxy profiles found:", proxyProfiles); // works
 //     const userImg = await User.findOne({_id: proxyUserIds, }).select(
 //     "imgUrl"
 //   );
-//   console.log("user image link/url here", userImg);
 //     // Build a map: userID -> profile
 //     const profileMap = new Map(
 //       proxyProfiles.map((p) => [String(p.userID), p])
@@ -417,7 +415,6 @@ const createProxyConnectionService = async (req) => {
                 otp,
                 otpExpiresAt,
                 otpPurpose: "proxy-verification",
-                password: "",
             },
         }, { upsert: true });
         // Send email with OTP and verification link
@@ -501,6 +498,88 @@ exports.createProxyConnectionService = createProxyConnectionService;
 //     };
 //   }
 // };
+// remove a proxy
+const cancelConnectionService = async (req) => {
+    const currentUserId = req.user?.id;
+    const connectionId = req.body?.connId;
+    if (!currentUserId) {
+        return {
+            status: "failed",
+            message: "Unauthorized",
+        };
+    }
+    if (typeof connectionId !== "string" ||
+        !mongoose_2.default.Types.ObjectId.isValid(connectionId)) {
+        return {
+            status: "failed",
+            message: "Invalid connection ID",
+        };
+    }
+    try {
+        const data = await mongoose_2.default.connection.transaction(async (session) => {
+            const connection = await connection_model_1.default.findOne({
+                _id: connectionId,
+                $or: [
+                    { grantorId: currentUserId },
+                    { proxyUserId: currentUserId },
+                ],
+            }).session(session);
+            if (!connection) {
+                throw new Error("Connection not found or you do not have permission");
+            }
+            // Repeated requests should not overwrite the audit fields.
+            if (connection.status !== "cancelled") {
+                connection.status = "cancelled";
+                connection.cancelledAt = new Date();
+                connection.cancelledBy = currentUserId;
+                connection.inviteToken = null;
+                connection.otp = null;
+                connection.otpExpiresAt = null;
+                connection.preauthorizedReleaseEnabled = false;
+                await connection.save({ session });
+            }
+            if (connection.proxyUserId) {
+                await user_model_1.User.updateOne({ _id: connection.grantorId }, {
+                    $pull: {
+                        proxysetId: connection.proxyUserId,
+                    },
+                }, { session });
+                const checklistFilter = {
+                    userId: connection.grantorId,
+                };
+                await checklist_model_1.default.updateOne({
+                    ...checklistFilter,
+                    primaryProxyId: connection.proxyUserId,
+                }, {
+                    $set: { primaryProxyId: null },
+                }, { session });
+                await checklist_model_1.default.updateOne({
+                    ...checklistFilter,
+                    secondaryProxyId: connection.proxyUserId,
+                }, {
+                    $set: { secondaryProxyId: null },
+                }, { session });
+            }
+            return {
+                connectionId: String(connection._id),
+                status: connection.status,
+                cancelledAt: connection.cancelledAt,
+            };
+        });
+        return {
+            status: "success",
+            message: "Connection cancelled successfully",
+            data,
+        };
+    }
+    catch (error) {
+        return {
+            status: "failed",
+            message: error?.message || "Failed to cancel connection",
+        };
+    }
+};
+exports.cancelConnectionService = cancelConnectionService;
 // deny connection invite AS proxy
 const denyProxyDirectService = async (req) => {
     const proxyId = req.user?.id;
@@ -514,14 +593,13 @@ const denyProxyDirectService = async (req) => {
         }, // find the connection where this user is the proxy with connection id
         {
             $set: {
-                status: "denied",
+                status: "rejected",
                 acceptedAt: new Date(),
             },
         });
-        // console.log("deny updated connection:", connection);
         return {
             status: "success",
-            message: "Proxy connection was denied!",
+            message: "Proxy connection was rejected!",
             data: connection,
         };
     }
@@ -537,7 +615,6 @@ exports.denyProxyDirectService = denyProxyDirectService;
 const acceptProxyDirectService = async (req) => {
     const proxyId = req.user?.id;
     const connectionId = req.body.connId;
-    // console.log("connections:", connectionId);
     if (!proxyId) {
         return { status: "failed", message: "Unauthorized" };
     }
@@ -548,12 +625,16 @@ const acceptProxyDirectService = async (req) => {
         const connection = await connection_model_1.default.findOneAndUpdate({
             proxyUserId: new mongoose_2.default.Types.ObjectId(proxyId),
             _id: new mongoose_2.default.Types.ObjectId(connectionId),
+            status: { $in: ["invited", "pending"] },
         }, {
             $set: {
                 status: "active",
                 acceptedAt: new Date(),
             },
-        }, { new: true });
+        }, {
+            new: true,
+            runValidators: true,
+        });
         if (!connection) {
             return {
                 status: "failed",
@@ -682,7 +763,6 @@ const acceptProxyInviteService = async (req) => {
     try {
         const proxyUserId = req.user?.id;
         const proxyEmail = String(req.body.email || req.body.proxyEmail || "").trim().toLowerCase();
-        console.log("Accepting proxy invite for email:", proxyEmail, "and user ID:", proxyUserId);
         if (!proxyUserId) {
             return { status: "failed", message: "Unauthorized" };
         }

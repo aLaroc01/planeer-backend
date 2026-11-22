@@ -8,11 +8,11 @@ export const config = {
   jwt_secret: process.env.JWT_SECRET,
   stripe_secret_key:process.env.STRIPE_SECRET_KEY,
   //copy
-   frontend_url: process.env.FONTEND_URL,
+   frontend_url: process.env.FRONTEND_URL,
    backend_url: process.env.BACKEND_URL,
   //copy 
      stripe: {
-          stripe_secret_key: process.env.STRIPE_SECRET_KYE,
+          stripe_secret_key: process.env.STRIPE_SECRET_KEY,
           paymentSuccess_url: process.env.STRIPE_PAYMENT_SUCCESS_URL,
           stripe_webhook_secret: process.env.STRIPE_WEBHOOK_SECRET,
           stripe_webhook_url: process.env.STRIPE_WEBHOOK_URL,
@@ -20,10 +20,10 @@ export const config = {
      },
        // ✅ email config এখানে add করো
   email: {
-    header_name: process.env.EMAIL_HEADER_NAME,
-    from: process.env.EMAIL_FROM,
-    domain: process.env.EMAIL_DOMAIN,
-    api_key: process.env.EMAIL_API_KEY,
+    header_name: process.env.MAILGUN_HEADER_NAME,
+    from: process.env.MAILGUN_FROM,
+    domain: process.env.MAILGUN_DOMAIN,
+    api_key: process.env.MAILGUN_API_KEY,
   },
 
  

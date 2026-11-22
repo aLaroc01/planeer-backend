@@ -27,6 +27,18 @@ const userSchema = new mongoose_1.Schema({
         default: user_interface_1.AccountStatus.PENDING_VERIFICATION,
         index: true,
     },
+    deactivationRequestedAt: {
+        type: Date,
+        default: null,
+    },
+    deactivationScheduledFor: {
+        type: Date,
+        default: null,
+    },
+    deactivatedAt: {
+        type: Date,
+        default: null,
+    },
     activeArchiveRequestId: {
         type: mongoose_1.Schema.Types.ObjectId,
         ref: "ArchiveRequest",

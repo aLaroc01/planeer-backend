@@ -3,7 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.SubscriptionService = exports.getStripeMonthlyRevenue = exports.getMonthlyRevenueService = exports.getStripeSalesSummary = exports.checkActiveSubscription = exports.createBillingPortalSession = exports.handlePaymentFailed = exports.handleSubscriptionDeleted = exports.saveSubscriptionToDBFromPaymentLink = exports.saveSubscriptionToDB = exports.handleInvoicePaid = exports.createSubscriptionCheckoutSession = exports.syncSubscriptionFromStripe = exports.syncSubscriptionById = void 0;
+exports.SubscriptionService = exports.getStripeMonthlyRevenue = exports.getMonthlyRevenueService = exports.getStripeSalesSummary = exports.checkActiveSubscription = exports.createBillingPortalSession = exports.handlePaymentFailed = exports.handleSubscriptionDeleted = exports.saveSubscriptionToDBFromPaymentLink = exports.saveSubscriptionToDB = exports.handleInvoicePaid = exports.createSubscriptionCheckoutSession = exports.requestSelfDeactivation = exports.syncSubscriptionFromStripe = exports.syncSubscriptionById = void 0;
 const stripe_1 = __importDefault(require("stripe"));
 const AppError_1 = __importDefault(require("../../../errors/AppError"));
 const config_1 = require("../../config");
@@ -15,6 +15,7 @@ const http_status_codes_1 = require("http-status-codes");
 const mongoose_1 = require("mongoose");
 const dayjs_1 = __importDefault(require("dayjs"));
 const accountRestriction_1 = require("../../../helpers/accountRestriction");
+const user_interface_1 = require("../auth/user.interface");
 const stripe = new stripe_1.default(process.env.STRIPE_SECRET_KEY ?? "", {
     apiVersion: "2025-10-29.clover",
 });
@@ -96,11 +97,6 @@ const getPackageId = async (subscription) => {
     if (!packageDoc) {
         throw new AppError_1.default(http_status_codes_1.StatusCodes.BAD_REQUEST, `No active Planeer package matches Stripe Price ID: ${stripePriceId}`);
     }
-    console.log("Resolved Planeer package from Stripe Price:", {
-        stripePriceId,
-        packageId: String(packageDoc._id),
-        packageTitle: packageDoc.title,
-    });
     return String(packageDoc._id);
 };
 const getStripePriceId = (subscription) => {
@@ -197,6 +193,53 @@ const syncSubscriptionFromStripe = async (stripeSubscription, sessionUserId) => 
     await user_model_1.User.findByIdAndUpdate(userId, {
         $set: userUpdate,
     });
+    // Track scheduled cancellation from either Settings or the
+    // billing portal without immediately deactivating the account.
+    const isOngoingSubscription = stripeSubscription.status === "active" ||
+        stripeSubscription.status === "trialing";
+    if (isOngoingSubscription) {
+        const eligibleUserFilter = {
+            _id: userId,
+            role: { $in: [user_interface_1.Role.USER, user_interface_1.Role.PROXY] },
+            accountStatus: user_interface_1.AccountStatus.ACTIVE,
+            deactivatedAt: null,
+        };
+        if (stripeSubscription.cancel_at_period_end) {
+            // Preserve the original request timestamp.
+            await user_model_1.User.updateOne({
+                ...eligibleUserFilter,
+                deactivationRequestedAt: null,
+            }, {
+                $set: {
+                    deactivationRequestedAt: new Date(),
+                },
+            });
+            await user_model_1.User.updateOne(eligibleUserFilter, {
+                $set: {
+                    deactivationScheduledFor: currentPeriodEnd,
+                },
+            });
+        }
+        else {
+            // Do not clear a pending request if another unresolved
+            // subscription still has a scheduled cancellation.
+            const anotherScheduledCancellation = await subscriptions_model_1.Subscription.exists({
+                userId: new mongoose_1.Types.ObjectId(userId),
+                stripeStatus: {
+                    $nin: ["canceled", "incomplete_expired"],
+                },
+                cancelAtPeriodEnd: true,
+            });
+            if (!anotherScheduledCancellation) {
+                await user_model_1.User.updateOne(eligibleUserFilter, {
+                    $set: {
+                        deactivationRequestedAt: null,
+                        deactivationScheduledFor: null,
+                    },
+                });
+            }
+        }
+    }
     if (stripeSubscription.status === "trialing") {
         await user_model_1.User.updateOne({
             _id: userId,
@@ -209,9 +252,167 @@ const syncSubscriptionFromStripe = async (stripeSubscription, sessionUserId) => 
             },
         });
     }
+    // Finalize an explicitly requested account deactivation only
+    // after Stripe confirms cancellation.
+    //
+    // Do not deactivate an account merely because one of several
+    // subscriptions was cancelled.
+    if (stripeSubscription.status === "canceled") {
+        const hasUnresolvedSubscription = await subscriptions_model_1.Subscription.exists({
+            userId: new mongoose_1.Types.ObjectId(userId),
+            stripeStatus: {
+                $nin: ["canceled", "incomplete_expired"],
+            },
+        });
+        if (!hasUnresolvedSubscription) {
+            await user_model_1.User.updateOne({
+                _id: userId,
+                // Never let a billing webhook overwrite a staff account
+                // or an unrelated suspended/unverified account state.
+                role: { $in: [user_interface_1.Role.USER, user_interface_1.Role.PROXY] },
+                accountStatus: user_interface_1.AccountStatus.ACTIVE,
+                // Only finalize a deactivation explicitly requested
+                // through the self-service workflow.
+                deactivationRequestedAt: { $type: "date" },
+                // Duplicate webhook deliveries should not change
+                // the original deactivation timestamp.
+                deactivatedAt: null,
+            }, {
+                $set: {
+                    accountStatus: user_interface_1.AccountStatus.DEACTIVATED,
+                    isSubscribed: false,
+                    deactivatedAt: new Date(),
+                    deactivationScheduledFor: null,
+                },
+            });
+        }
+    }
     return dbSubscription;
 };
 exports.syncSubscriptionFromStripe = syncSubscriptionFromStripe;
+// Request self-service account deactivation.
+const requestSelfDeactivation = async (userId) => {
+    const user = await user_model_1.User.findById(userId);
+    if (!user) {
+        throw new AppError_1.default(http_status_codes_1.StatusCodes.NOT_FOUND, "Account not found.");
+    }
+    if (user.role !== user_interface_1.Role.USER &&
+        user.role !== user_interface_1.Role.PROXY) {
+        throw new AppError_1.default(http_status_codes_1.StatusCodes.FORBIDDEN, "Self-service deactivation is not available for staff accounts.");
+    }
+    if (user.accountStatus === user_interface_1.AccountStatus.DEACTIVATED) {
+        return {
+            deactivated: true,
+            effectiveAt: user.deactivatedAt ?? null,
+        };
+    }
+    if (user.accountStatus !== user_interface_1.AccountStatus.ACTIVE) {
+        throw new AppError_1.default(http_status_codes_1.StatusCodes.CONFLICT, "Please contact support to change this account's status.");
+    }
+    // Check Stripe directly instead of relying only on local records.
+    const openSubscriptions = [];
+    if (user.stripeCustomerId) {
+        for await (const subscription of stripe.subscriptions.list({
+            customer: user.stripeCustomerId,
+            status: "all",
+            limit: 100,
+        })) {
+            if (subscription.status !== "canceled" &&
+                subscription.status !== "incomplete_expired") {
+                openSubscriptions.push(subscription);
+            }
+        }
+    }
+    // Avoid silently leaving another subscription billing.
+    if (openSubscriptions.length > 1) {
+        throw new AppError_1.default(http_status_codes_1.StatusCodes.CONFLICT, "Multiple subscriptions were found. Please contact support so all billing can be reviewed before deactivation.");
+    }
+    const currentSubscription = openSubscriptions[0];
+    if (currentSubscription) {
+        if (currentSubscription.status !== "active" &&
+            currentSubscription.status !== "trialing") {
+            throw new AppError_1.default(http_status_codes_1.StatusCodes.CONFLICT, "Your subscription requires billing review before automatic deactivation. Please open Manage Billing or contact support.");
+        }
+        // Your current sync function assumes a single subscription item.
+        if (currentSubscription.items.data.length !== 1) {
+            throw new AppError_1.default(http_status_codes_1.StatusCodes.CONFLICT, "This subscription requires support assistance before deactivation.");
+        }
+        const scheduledSubscription = currentSubscription.cancel_at_period_end
+            ? currentSubscription
+            : await stripe.subscriptions.update(currentSubscription.id, {
+                cancel_at_period_end: true,
+            });
+        const periodEndSeconds = scheduledSubscription.items.data[0]?.current_period_end;
+        if (typeof periodEndSeconds !== "number" ||
+            !Number.isFinite(periodEndSeconds)) {
+            throw new AppError_1.default(http_status_codes_1.StatusCodes.CONFLICT, "Cancellation was requested, but the account end date could not be confirmed. Please retry or contact support.");
+        }
+        const effectiveAt = new Date(periodEndSeconds * 1000);
+        const requestedAt = user.deactivationRequestedAt ?? new Date();
+        const trackedUser = await user_model_1.User.findOneAndUpdate({
+            _id: user._id,
+            accountStatus: user_interface_1.AccountStatus.ACTIVE,
+            role: { $in: [user_interface_1.Role.USER, user_interface_1.Role.PROXY] },
+        }, {
+            $set: {
+                deactivationRequestedAt: requestedAt,
+                deactivationScheduledFor: effectiveAt,
+            },
+        }, { new: true });
+        if (!trackedUser) {
+            throw new AppError_1.default(http_status_codes_1.StatusCodes.CONFLICT, "Billing cancellation was scheduled, but your account status changed during processing. Please contact support.");
+        }
+        // Re-read Stripe after recording the request.
+        // This also handles cancellation completing during this request.
+        await (0, exports.syncSubscriptionById)(scheduledSubscription.id);
+        const refreshedUser = await user_model_1.User.findById(userId)
+            .select("accountStatus deactivatedAt deactivationScheduledFor")
+            .lean();
+        if (!refreshedUser) {
+            throw new AppError_1.default(http_status_codes_1.StatusCodes.NOT_FOUND, "Account not found after processing.");
+        }
+        const deactivated = refreshedUser.accountStatus === user_interface_1.AccountStatus.DEACTIVATED;
+        return {
+            deactivated,
+            effectiveAt: deactivated
+                ? refreshedUser.deactivatedAt ?? effectiveAt
+                : refreshedUser.deactivationScheduledFor ?? effectiveAt,
+        };
+    }
+    // No open subscription was found in Stripe.
+    // Refuse immediate deactivation if local billing records disagree.
+    const unresolvedLocalSubscription = await subscriptions_model_1.Subscription.exists({
+        userId: user._id,
+        stripeStatus: {
+            $nin: ["canceled", "incomplete_expired"],
+        },
+    });
+    if (unresolvedLocalSubscription) {
+        throw new AppError_1.default(http_status_codes_1.StatusCodes.CONFLICT, "Your billing records need to be synchronized before deactivation. Please contact support.");
+    }
+    const now = new Date();
+    const deactivatedUser = await user_model_1.User.findOneAndUpdate({
+        _id: user._id,
+        accountStatus: user_interface_1.AccountStatus.ACTIVE,
+        role: { $in: [user_interface_1.Role.USER, user_interface_1.Role.PROXY] },
+    }, {
+        $set: {
+            accountStatus: user_interface_1.AccountStatus.DEACTIVATED,
+            isSubscribed: false,
+            deactivationRequestedAt: user.deactivationRequestedAt ?? now,
+            deactivationScheduledFor: null,
+            deactivatedAt: now,
+        },
+    }, { new: true });
+    if (!deactivatedUser) {
+        throw new AppError_1.default(http_status_codes_1.StatusCodes.CONFLICT, "Your account status changed during processing. Please refresh and try again.");
+    }
+    return {
+        deactivated: true,
+        effectiveAt: deactivatedUser.deactivatedAt,
+    };
+};
+exports.requestSelfDeactivation = requestSelfDeactivation;
 // Create a new subscription checkout session for the user.
 const createSubscriptionCheckoutSession = async (userId, packageId) => {
     if (!mongoose_1.Types.ObjectId.isValid(userId)) {
@@ -398,16 +599,15 @@ const handlePaymentFailed = async (invoice) => {
 exports.handlePaymentFailed = handlePaymentFailed;
 // Create a billing portal session for the user to manage their subscription.
 const createBillingPortalSession = async (userId) => {
-    const user = await user_model_1.User.findById(userId).select("+stripeCustomerId");
+    const user = await user_model_1.User.findById(userId)
+        .select("+stripeCustomerId");
     if (!user) {
         throw new AppError_1.default(http_status_codes_1.StatusCodes.NOT_FOUND, "User not found");
     }
     const restriction = await (0, accountRestriction_1.assertUserNotRestricted)(userId);
     if (!restriction.allowed) {
-        return {
-            status: "failed",
-            message: restriction.message,
-        };
+        throw new AppError_1.default(http_status_codes_1.StatusCodes.FORBIDDEN, restriction.message ||
+            "Billing changes are unavailable for this account.");
     }
     if (!user.stripeCustomerId) {
         throw new AppError_1.default(http_status_codes_1.StatusCodes.BAD_REQUEST, "No Stripe billing account was found for this user.");
@@ -731,7 +931,6 @@ const subscriptionsFromDB = async (query) => {
 //  */
 // export const startSubscriptionExpireCron = () => {
 //   cron.schedule('0 0 * * *', async () => {
-//     console.log('Running subscription expire cron');
 //     await Subscription.updateMany(
 //       { status: 'active', currentPeriodEnd: { $lt: new Date() } },
 //       { $set: { status: 'expired' } },
@@ -1118,4 +1317,5 @@ exports.SubscriptionService = {
     createBillingPortalSession: exports.createBillingPortalSession,
     checkActiveSubscription: exports.checkActiveSubscription,
     syncSubscriptionById: exports.syncSubscriptionById,
+    requestSelfDeactivation: exports.requestSelfDeactivation,
 };

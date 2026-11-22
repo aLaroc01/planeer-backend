@@ -10,6 +10,7 @@ import {
   acceptProxyDirectService,
   denyProxyDirectService,
   sendConnectionRequestService,
+  cancelConnectionService,
 } from "../connections/connection.service";
 import { ProfileGetService } from "../Profile-Information/profile.service";
 import {
@@ -56,7 +57,6 @@ const canAddProxy = async (grantorId: string, proxyUserId?: string | null) => {
 export const getConnectionsForUser = async (req: Request, res: Response) => {
   try {
     const result = await getConnectionsForUserService(req);
-    console.log("getConnectionsForUser result:", result.data);
 
     return res.status(result.status === "success" ? 200 : 400).json(result);
   } catch (error: any) {
@@ -117,11 +117,32 @@ export const sendConnectionRequest = async (req: Request, res: Response) => {
 };
 
 
+// Remove connection controller
+export const cancelConnectionDirectly = async (
+  req: Request,
+  res: Response,
+) => {
+  try {
+    const result = await cancelConnectionService(req);
+
+    const statusCode =
+      result.status === "success" ? 200 : 400;
+
+    return res.status(statusCode).json(result);
+  } catch (error: any) {
+    return res.status(500).json({
+      status: "failed",
+      message:
+        error?.message || "Failed to cancel connection",
+    });
+  }
+};
+
+
 // Deny proxy direct from profile ( or other ) page
 export const denyProxyDirectly = async (req: Request, res: Response) => {
  try{
   const result = await denyProxyDirectService(req);
-  // console.log("updated connection id:", result.data);
   const statusCode = ((result as { status?: string }).status === "success") ? 200 : 400; // Map "success" to 200, anything else to 400
   return res.status(statusCode).json(result);
     } catch (error: any) {
@@ -137,7 +158,6 @@ export const denyProxyDirectly = async (req: Request, res: Response) => {
 export const acceptProxyDirectly = async (req: Request, res: Response) => {
  try{
     const result = await acceptProxyDirectService(req);
-    // console.log("updated connection id:", result, ",", req.body.connId);
     const statusCode = ((result as { status?: string }).status === "success") ? 200 : 400; // Map "success" to 200, anything else to 400
     return res.status(statusCode).json(result);
   } catch (error: any) {

@@ -1,8 +1,8 @@
 // // "use strict";
-
 import { User } from "./user.model";
 import bcrypt from "bcryptjs";
- import jwt from "jsonwebtoken";
+import jwt from "jsonwebtoken";
+import { randomInt } from "node:crypto";
 import { config } from '../../config/index';
 import {  Request } from "express";
 import mongoose, { Types } from 'mongoose';
@@ -18,8 +18,15 @@ import { ProxyUser, ProxyUserResponse, AccountStatus, Role } from "./user.interf
 import { AuditLog } from "../audit-log/auditLog.model";
 import { AuditAction } from "../audit-log/auditLog.interface";
 import { http } from "winston";
-// import { User } from "./user.model";
-// import { StrictMode, use } from "react";
+import { isValidObjectId } from "mongoose";
+import { AccountStatusRequest } from "../account-status-request/accountStatusRequest.model";
+import AppError from "../../../errors/AppError";
+import { StatusCodes } from "http-status-codes";
+import {
+  AccountStatusRequestStatus,
+  RequestedAccountStatus,
+} from "../account-status-request/accountStatusRequest.interface";
+
 
 
 type PipelineStage = any;
@@ -54,7 +61,206 @@ declare global {
 
 // }
 
+class AccountStatusWorkflowError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "AccountStatusWorkflowError";
+  }
+}
 
+export const createAccountStatusRequestService = async (
+  req: Request,
+) => {
+  try {
+    const actorId = req.user?.id;
+    const targetUserId = req.params.id;
+
+    if (!actorId) {
+      throw new AccountStatusWorkflowError(
+        401,
+        "Authentication is required.",
+      );
+    }
+
+    if (
+      typeof targetUserId !== "string" ||
+      !isValidObjectId(targetUserId)
+    ) {
+      throw new AccountStatusWorkflowError(
+        400,
+        "A valid user id is required.",
+      );
+    }
+
+    const requestedStatus = req.body?.requestedStatus;
+
+    const requestableStatuses: RequestedAccountStatus[] = [
+      AccountStatus.ACTIVE,
+      AccountStatus.SUSPENDED,
+      AccountStatus.DEACTIVATED,
+    ];
+
+    if (
+      typeof requestedStatus !== "string" ||
+      !requestableStatuses.includes(
+        requestedStatus as RequestedAccountStatus,
+      )
+    ) {
+      throw new AccountStatusWorkflowError(
+        400,
+        "Requested status must be ACTIVE, SUSPENDED, or DEACTIVATED.",
+      );
+    }
+
+    const internalNote =
+      typeof req.body?.internalNote === "string"
+        ? req.body.internalNote.trim()
+        : "";
+
+    if (internalNote.length < 10 || internalNote.length > 2000) {
+      throw new AccountStatusWorkflowError(
+        400,
+        "An internal note between 10 and 2,000 characters is required.",
+      );
+    }
+
+    const createdRequest = await User.db.transaction(
+      async (session) => {
+        // Re-read the actor rather than trusting submitted identity/role.
+        const actor = await User.findById(actorId)
+          .select("_id role accountStatus")
+          .session(session);
+
+        if (
+          !actor ||
+          actor.role !== Role.ADMIN ||
+          actor.accountStatus !== AccountStatus.ACTIVE
+        ) {
+          throw new AccountStatusWorkflowError(
+            403,
+            "An active admin account is required to submit a request.",
+          );
+        }
+
+        // Staff accounts are outside this customer-status workflow.
+        const target = await User.findOne({
+          _id: targetUserId,
+          role: { $in: [Role.USER, Role.PROXY] },
+        })
+          .select("_id accountStatus")
+          .session(session);
+
+        if (!target) {
+          throw new AccountStatusWorkflowError(
+            404,
+            "An eligible user account was not found.",
+          );
+        }
+
+        if (target.accountStatus === requestedStatus) {
+          throw new AccountStatusWorkflowError(
+            409,
+            "The account already has the requested status.",
+          );
+        }
+
+        const pendingRequest = await AccountStatusRequest.findOne({
+          targetUserId: target._id,
+          status: AccountStatusRequestStatus.PENDING,
+        })
+          .select("_id")
+          .session(session);
+
+        if (pendingRequest) {
+          throw new AccountStatusWorkflowError(
+            409,
+            "This account already has a pending status-change request.",
+          );
+        }
+
+        const [request] = await AccountStatusRequest.create(
+          [
+            {
+              targetUserId: target._id,
+              requestedBy: actor._id,
+              fromStatus: target.accountStatus,
+              requestedStatus,
+              internalNote,
+              status: AccountStatusRequestStatus.PENDING,
+            },
+          ],
+          { session },
+        );
+
+        await AuditLog.create(
+          [
+            {
+              actorId: actor._id,
+              targetUserId: target._id,
+              action: AuditAction.USER_STATUS_CHANGE_REQUESTED,
+
+              // No user fields have changed at submission time.
+              changedFields: [],
+
+              before: {
+                accountStatus: target.accountStatus,
+              },
+              after: {
+                accountStatus: target.accountStatus,
+              },
+
+              reason: internalNote,
+              statusChangeRequestId: request._id,
+            },
+          ],
+          { session },
+        );
+
+        return request.toObject();
+      },
+    );
+
+    return {
+      status: "success" as const,
+      statusCode: 201,
+      message: "Account-status request submitted for review.",
+      data: createdRequest,
+    };
+  } catch (error: unknown) {
+    if (error instanceof AccountStatusWorkflowError) {
+      return {
+        status: "failed" as const,
+        statusCode: error.statusCode,
+        message: error.message,
+      };
+    }
+
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === 11000
+    ) {
+      return {
+        status: "failed" as const,
+        statusCode: 409,
+        message:
+          "This account already has a pending status-change request.",
+      };
+    }
+
+    console.error("Account-status request submission failed:", error);
+
+    return {
+      status: "failed" as const,
+      statusCode: 500,
+      message: "Could not submit the account-status request.",
+    };
+  }
+};
 
 
 
@@ -105,6 +311,16 @@ export const LoginInUser = async (email: string, password: string) => {
     throw new Error("Invalid email or password");
   }
 
+  if (
+    user.accountStatus === AccountStatus.DEACTIVATED ||
+    user.accountStatus === AccountStatus.SUSPENDED
+  ) {
+    throw new AppError(
+      StatusCodes.UNAUTHORIZED,
+      "Unable to sign in. Check your credentials or contact support.",
+    );
+  }
+
   const isMatch = await bcrypt.compare(password, user.password);
 
   if (!isMatch) {
@@ -117,13 +333,24 @@ export const LoginInUser = async (email: string, password: string) => {
     },
   });
 
+  const jwtSecret = config.jwt_secret;
+
+  if (
+    typeof jwtSecret !== "string" ||
+    !jwtSecret.trim()
+  ) {
+    throw new Error("JWT signing secret is not configured");
+  }
+
   const token = jwt.sign(
     {
       userId: user._id.toString(),
       role: user.role,
     },
-    String(config.jwt_secret),
-    { expiresIn: process.env.JWT_ACCESS_EXPIRES_IN || "15m" } as any
+    jwtSecret,
+    {
+      expiresIn: process.env.JWT_ACCESS_EXPIRES_IN || "15m",
+    } as jwt.SignOptions
   );
 
   return {
@@ -142,16 +369,49 @@ export const LoginInUser = async (email: string, password: string) => {
 
 
 
-export const getprofileService =async (req:Request) => {
+export const getprofileService = async (req: Request) => {
   try {
+    const authenticatedId = req.user?.id;
 
-    let user_id=req.user?.id;
-    let data=await User.findOne({"_id":user_id})
-    return ({status:"success",message:"User profile successfully",data:data})
-  } catch (error) {
-    return {status:'failed', data: error};
+    const userId = Array.isArray(authenticatedId)
+      ? authenticatedId[0]
+      : authenticatedId;
+
+    if (!userId) {
+      return {
+        status: "failed",
+        message: "Authentication is required.",
+        data: null,
+      };
+    }
+
+    const user = await User.findById(userId).select(
+      "-password -otp -otpExpiresAt",
+    );
+
+    if (!user) {
+      return {
+        status: "failed",
+        message: "User not found.",
+        data: null,
+      };
+    }
+
+    return {
+      status: "success",
+      message: "User profile retrieved successfully.",
+      data: user,
+    };
+  } catch (error: unknown) {
+    console.error("Profile retrieval failed:", error);
+
+    return {
+      status: "failed",
+      message: "Could not retrieve your profile.",
+      data: null,
+    };
   }
-}
+};
 
 
 
@@ -213,10 +473,6 @@ export const adminDeleteUserService = async (req: Request) => {
     };
   }
 };
-
-
-
-
 
 
 
@@ -448,7 +704,6 @@ export const searchUsersService = async (searchTerm: string) => {
 //     if (!user) {
 //       return { status: 'failed', message: 'User not found' };
 //     }
-//   console.log("ProxysetId:", user?.proxysetId);
 //     const followedUser = await User.findById(ProxysetUserIdObjectId);
 //     if (!followedUser) {
 //       return { status: 'failed', message: "Followed user not found" };
@@ -727,7 +982,7 @@ export const adminEmailService = async (req:Request) => {
     let EmailTo=email ;
     let EmailText = `Your code is= ${code}`;
     let EmailSubject = `Planeer Admin email verification Code `;
-    await SendEmail(EmailTo, EmailText, EmailSubject)
+    await SendEmail(EmailTo, EmailSubject, EmailText);
     await User.updateOne(
       { email: email },
       { otp: code },
@@ -743,22 +998,373 @@ export const adminEmailService = async (req:Request) => {
 
 
 // 1. SEND FORGOT PASSWORD EMAIL (sends OTP)
+// Ensure this import exists at the top of the service file:
+// import { randomInt } from "node:crypto";
+
 export const sendForgotPasswordEmail = async (email: string) => {
-  const user = await User.findOne({ email: email.toLowerCase() });
-  if (!user) throw new Error("User not found");
+  const normalizedEmail = email.trim().toLowerCase();
 
-  const code = Math.floor(100000 + Math.random() * 900000).toString();
-  
-  user.otp = code;
-  user.otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
-  await user.save();
+  let stage = "find-user";
 
-  const subject = "Planeer Password Reset Code";
-  const text = `Your Planeer password reset code is: ${code}`;
-  
-  await SendEmail(email, subject, text);
-  
-  return { message: "6 digit code sent successfully" };
+  try {
+    const user = await User.findOne({
+      email: normalizedEmail,
+    });
+
+    if (!user) {
+      throw new Error("User not found");
+    }
+
+    stage = "save-reset-code";
+
+    const code = randomInt(100000, 1000000).toString();
+    const expiresInMinutes = 10;
+
+    user.otp = code;
+    user.otpExpiresAt = new Date(
+      Date.now() + expiresInMinutes * 60 * 1000
+    );
+    user.otpVerified = false;
+
+    await user.save();
+
+    stage = "build-email";
+
+    const subject = "Your Planeer password reset code";
+
+    const text = [
+      "Reset your Planeer password",
+      "",
+      "We received a request to reset your Planeer password.",
+      "",
+      `Your verification code is: ${code}`,
+      "",
+      `This code expires in ${expiresInMinutes} minutes.`,
+      "Enter it on the verification page to continue.",
+      "",
+      "If you didn't request this, you can ignore this email.",
+      "Never share this code with anyone.",
+      "",
+      "The Planeer Team",
+    ].join("\n");
+
+    const escapeHtml = (value: string): string =>
+      value.replace(/[&<>"']/g, (character) => {
+        const entities: Record<string, string> = {
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        };
+
+        return entities[character] ?? character;
+      });
+
+    const logoUrl = process.env.EMAIL_LOGO_URL?.trim();
+
+    const brand = logoUrl
+      ? `
+        <img
+          src="${escapeHtml(logoUrl)}"
+          alt="Planeer"
+          width="148"
+          style="
+            display: block;
+            width: 148px;
+            max-width: 100%;
+            height: auto;
+            margin: 0 auto;
+            border: 0;
+          "
+        />
+      `
+      : `
+        <span
+          style="
+            font-size: 28px;
+            line-height: 36px;
+            font-weight: 700;
+            letter-spacing: -1px;
+            color: #111827;
+          "
+        >
+          Planeer
+        </span>
+      `;
+
+    const html = `
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0"
+    />
+    <title>Reset your Planeer password</title>
+  </head>
+
+  <body
+    style="
+      margin: 0;
+      padding: 0;
+      background-color: #f3f5f9;
+      font-family: Arial, Helvetica, sans-serif;
+      color: #111827;
+      -webkit-text-size-adjust: 100%;
+    "
+  >
+    <div
+      style="
+        display: none;
+        font-size: 1px;
+        line-height: 1px;
+        max-height: 0;
+        max-width: 0;
+        opacity: 0;
+        overflow: hidden;
+        mso-hide: all;
+      "
+    >
+      Your Planeer password reset code expires in
+      ${expiresInMinutes} minutes.
+    </div>
+
+    <table
+      role="presentation"
+      width="100%"
+      cellpadding="0"
+      cellspacing="0"
+      border="0"
+      style="background-color: #f3f5f9;"
+    >
+      <tr>
+        <td align="center" style="padding: 40px 16px;">
+          <table
+            role="presentation"
+            width="100%"
+            cellpadding="0"
+            cellspacing="0"
+            border="0"
+            style="width: 100%; max-width: 560px;"
+          >
+            <tr>
+              <td align="center" style="padding: 0 0 28px;">
+                ${brand}
+              </td>
+            </tr>
+
+            <tr>
+              <td
+                style="
+                  padding: 36px 24px;
+                  background-color: #ffffff;
+                  border: 1px solid #e5e7eb;
+                  border-top: 4px solid #4f46e5;
+                  border-radius: 16px;
+                "
+              >
+                <h1
+                  style="
+                    margin: 0 0 16px;
+                    font-size: 26px;
+                    line-height: 34px;
+                    letter-spacing: -0.5px;
+                    color: #111827;
+                    text-align: center;
+                  "
+                >
+                  Reset your password
+                </h1>
+
+                <p
+                  style="
+                    margin: 0;
+                    font-size: 15px;
+                    line-height: 24px;
+                    color: #6b7280;
+                    text-align: center;
+                  "
+                >
+                  We received a request to reset the password
+                  for your Planeer account. Enter the verification
+                  code below to continue.
+                </p>
+
+                <table
+                  role="presentation"
+                  width="100%"
+                  cellpadding="0"
+                  cellspacing="0"
+                  border="0"
+                >
+                  <tr>
+                    <td style="padding: 28px 0 20px;">
+                      <table
+                        role="presentation"
+                        width="100%"
+                        cellpadding="0"
+                        cellspacing="0"
+                        border="0"
+                        style="
+                          background-color: #eef2ff;
+                          border: 1px solid #e0e7ff;
+                          border-radius: 12px;
+                        "
+                      >
+                        <tr>
+                          <td
+                            align="center"
+                            style="padding: 22px 12px;"
+                          >
+                            <p
+                              style="
+                                margin: 0 0 10px;
+                                font-size: 11px;
+                                line-height: 16px;
+                                font-weight: 700;
+                                letter-spacing: 1.5px;
+                                color: #6366f1;
+                              "
+                            >
+                              YOUR VERIFICATION CODE
+                            </p>
+
+                            <p
+                              style="
+                                margin: 0;
+                                font-family: 'Courier New', Courier, monospace;
+                                font-size: 36px;
+                                line-height: 44px;
+                                font-weight: 700;
+                                letter-spacing: 6px;
+                                color: #312e81;
+                              "
+                            >${code}</p>
+                          </td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                </table>
+
+                <p
+                  style="
+                    margin: 0;
+                    font-size: 14px;
+                    line-height: 22px;
+                    color: #6b7280;
+                    text-align: center;
+                  "
+                >
+                  This code expires in
+                  <strong style="color: #374151;">
+                    ${expiresInMinutes} minutes
+                  </strong>.
+                  <br />
+                  Never share this code with anyone.
+                </p>
+
+                <table
+                  role="presentation"
+                  width="100%"
+                  cellpadding="0"
+                  cellspacing="0"
+                  border="0"
+                >
+                  <tr>
+                    <td
+                      style="
+                        height: 28px;
+                        border-bottom: 1px solid #e5e7eb;
+                      "
+                    >
+                      &nbsp;
+                    </td>
+                  </tr>
+                </table>
+
+                <p
+                  style="
+                    margin: 22px 0 0;
+                    font-size: 13px;
+                    line-height: 21px;
+                    color: #6b7280;
+                  "
+                >
+                  Didn't request a password reset?
+                  You can ignore this email. Your password
+                  won't change unless the reset process
+                  is completed.
+                </p>
+
+                <p
+                  style="
+                    margin: 22px 0 0;
+                    font-size: 14px;
+                    line-height: 22px;
+                    color: #374151;
+                  "
+                >
+                  Thanks,<br />
+                  <strong>The Planeer Team</strong>
+                </p>
+              </td>
+            </tr>
+
+            <tr>
+              <td
+                align="center"
+                style="
+                  padding: 24px 12px 0;
+                  font-size: 12px;
+                  line-height: 20px;
+                  color: #9ca3af;
+                "
+              >
+                &copy; ${new Date().getFullYear()} Planeer.
+                All rights reserved.
+                <br />
+                This is an automated account-security message.
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>
+    `;
+
+    stage = "send-email";
+
+    await SendEmail(normalizedEmail, subject, text, html);
+
+    console.info("[Password reset email] completed");
+
+    return {
+      message: "6 digit code sent successfully",
+    };
+  } catch (error: unknown) {
+    const err = error as {
+      name?: string;
+      message?: string;
+      code?: string | number;
+      status?: number;
+      statusCode?: number;
+    } | null;
+
+    console.error("[Password reset email] failed", {
+      stage,
+      name: err?.name,
+      message: err?.message,
+      code: err?.code,
+      statusCode: err?.statusCode ?? err?.status,
+    });
+
+    throw error;
+  }
 };
 
 
@@ -800,7 +1406,76 @@ export const resetPasswordService = async (email: string, password: string) => {
 
 
 
+// Admin send password reset
+export const adminSendPasswordResetService = async (
+  req: Request,
+) => {
+  const actorId = req.user?.id;
+  const userId = req.params.id;
 
+  if (!actorId) {
+    return {
+      status: "failed" as const,
+      statusCode: 401,
+      message: "Authentication is required.",
+    };
+  }
+
+  // Recheck permissions against the database.
+  const actor = await User.findById(actorId)
+    .select("_id role accountStatus")
+    .lean();
+
+  if (
+    !actor ||
+    actor.accountStatus !== AccountStatus.ACTIVE ||
+    (
+      actor.role !== Role.ADMIN &&
+      actor.role !== Role.SUPER_ADMIN
+    )
+  ) {
+    return {
+      status: "failed" as const,
+      statusCode: 403,
+      message: "An active admin or super-admin account is required.",
+    };
+  }
+
+  if (
+    typeof userId !== "string" ||
+    !isValidObjectId(userId)
+  ) {
+    return {
+      status: "failed" as const,
+      statusCode: 400,
+      message: "A valid user id is required.",
+    };
+  }
+
+  const target = await User.findOne({
+    _id: userId,
+    role: { $in: [Role.USER, Role.PROXY] },
+  })
+    .select("_id email")
+    .lean();
+
+  if (!target?.email) {
+    return {
+      status: "failed" as const,
+      statusCode: 404,
+      message: "An eligible customer account was not found.",
+    };
+  }
+
+  // Use the stored email, never an address supplied by the caller.
+  await sendForgotPasswordEmail(target.email);
+
+  return {
+    status: "success" as const,
+    statusCode: 200,
+    message: "Password reset email sent.",
+  };
+};
 
 
 
@@ -920,7 +1595,6 @@ export const verifyProxyOtp = async (email: string, otp: string, password: strin
       { expiresIn: "1d" }
     );
 
-    // console.log("Generated JWT Token:", token);
 
     return {
       status: "success",
@@ -943,18 +1617,48 @@ export const verifyProxyOtp = async (email: string, otp: string, password: strin
 
 
 
-export const codeVerification = async (email: string, code: string) => {
+export const codeVerification = async (
+  email: string,
+  code: string
+) => {
+  const normalizedEmail = email.trim().toLowerCase();
+  const normalizedCode = code.trim();
 
-  const user = await User.findOne({ email:email, otp: code });
+  const user = await User.findOneAndUpdate(
+    {
+      email: normalizedEmail,
+      otp: normalizedCode,
+      otpExpiresAt: { $gt: new Date() },
+      otpVerified: false,
+    },
+    {
+      $set: {
+        otpVerified: true,
+      },
+    },
+    {
+      new: true,
+      runValidators: true,
+    }
+  );
+
   if (!user) {
-    throw new Error("User not found");
+    const error = Object.assign(
+      new Error(
+        "Invalid, expired, or already verified code. Please request a new code."
+      ),
+      {
+        statusCode: 400,
+        status: "failed",
+      }
+    );
+
+    throw error;
   }
 
-  if (user.otp !== code) {
-    throw new Error("Invalid code");
-  }
-
-  return { message: "Code verified successfully" };
+  return {
+    message: "Code verified successfully",
+  };
 };
 
 
@@ -1018,13 +1722,6 @@ export const getUserList = async (
 
 
 
-
-
-
-
-
-
-
 // "use Strict";
 export const getNewUsersLast10DaysService = async () => {
   const tenDaysAgo = new Date();
@@ -1038,194 +1735,907 @@ export const getNewUsersLast10DaysService = async () => {
 };
 
 
-
-
-
-export const updateUserService = async (req:Request) => {
+// Review account status request service
+export const reviewAccountStatusRequestService = async (
+  req: Request,
+) => {
   try {
-       let user_id=req.params.id;
-        let requestBody = req.body;
-     
-        await User.updateOne({_id: user_id}, requestBody, {upsert: true})
-        return ({status: true ,message:"User Update successfully"})
+    const actorId = req.user?.id;
+    const requestId = req.params.requestId;
 
-  } catch (error) {
-    return {status: false, data: error};
-  }
-}
-
-
-
-
-
-
-export const adminUpdateUserService = async (req: Request) => {
-  try {
-    const adminId = req.user?.id;
-    const adminRole = req.user?.role;
-    const userId = req.params.id;
-
-    if (!adminId) {
-      return {
-        status: "failed",
-        message: "Unauthorized",
-      };
+    if (!actorId) {
+      throw new AccountStatusWorkflowError(
+        401,
+        "Authentication is required.",
+      );
     }
 
-    if (adminRole !== Role.SUPER_ADMIN) {
-      return {
-        status: "failed",
-        message: "Only a super admin can update users",
-      };
+    if (
+      typeof requestId !== "string" ||
+      !isValidObjectId(requestId)
+    ) {
+      throw new AccountStatusWorkflowError(
+        400,
+        "A valid request id is required.",
+      );
     }
 
-    if (!userId) {
-      return {
-        status: "failed",
-        message: "User id is required",
-      };
+    const decision = req.body?.decision;
+
+    if (
+      decision !== AccountStatusRequestStatus.APPROVED &&
+      decision !== AccountStatusRequestStatus.REJECTED
+    ) {
+      throw new AccountStatusWorkflowError(
+        400,
+        "Decision must be APPROVED or REJECTED.",
+      );
     }
 
-    const user = await User.findById(userId);
+    const reviewNote =
+      typeof req.body?.reviewNote === "string"
+        ? req.body.reviewNote.trim()
+        : "";
 
-    if (!user) {
-      return {
-        status: "failed",
-        message: "User not found",
-      };
+    if (reviewNote.length < 10 || reviewNote.length > 2000) {
+      throw new AccountStatusWorkflowError(
+        400,
+        "A review note between 10 and 2,000 characters is required.",
+      );
     }
 
-    const allowedAccountStatuses = [
-      AccountStatus.ACTIVE,
-      AccountStatus.SUSPENDED,
-      AccountStatus.PENDING_VERIFICATION,
-      AccountStatus.DEACTIVATED,
-    ];
+    const isApproval =
+      decision === AccountStatusRequestStatus.APPROVED;
 
-    const allowedRoles = [
-      Role.USER,
-      Role.PROXY,
-      Role.ADMIN,
-      Role.SUPER_ADMIN,
-    ];
+    const reviewedRequest = await User.db.transaction(
+      async (session) => {
+        const reviewer = await User.findById(actorId)
+          .select("_id role accountStatus")
+          .session(session);
 
-    const updates: Record<string, string> = {};
+        if (
+          !reviewer ||
+          reviewer.role !== Role.SUPER_ADMIN ||
+          reviewer.accountStatus !== AccountStatus.ACTIVE
+        ) {
+          throw new AccountStatusWorkflowError(
+            403,
+            "An active super-admin account is required.",
+          );
+        }
 
-    if (typeof req.body.phoneNumber === "string") {
-      updates.phoneNumber = req.body.phoneNumber.trim();
-    }
+        const request = await AccountStatusRequest.findById(
+          requestId,
+        ).session(session);
 
-    if (req.body.accountStatus !== undefined) {
-      if (!allowedAccountStatuses.includes(req.body.accountStatus)) {
-        return {
-          status: "failed",
-          message: "Invalid account status",
-        };
-      }
+        if (!request) {
+          throw new AccountStatusWorkflowError(
+            404,
+            "Account-status request not found.",
+          );
+        }
 
-      updates.accountStatus = req.body.accountStatus;
-    }
+        if (
+          request.status !== AccountStatusRequestStatus.PENDING
+        ) {
+          throw new AccountStatusWorkflowError(
+            409,
+            "This request has already been reviewed.",
+          );
+        }
 
-    if (req.body.role !== undefined) {
-      if (!allowedRoles.includes(req.body.role)) {
-        return {
-          status: "failed",
-          message: "Invalid role",
-        };
-      }
+        // Approval requires independent review.
+        // Rejection can also withdraw the reviewer's earlier request.
+        if (
+          isApproval &&
+          request.requestedBy.toString() ===
+            reviewer._id.toString()
+        ) {
+          throw new AccountStatusWorkflowError(
+            403,
+            "You cannot approve your own request. You may reject it to close it.",
+          );
+        }
 
-      // Prevent a super admin from accidentally removing their own access.
-      if (
-        userId === adminId &&
-        req.body.role !== Role.SUPER_ADMIN
-      ) {
-        return {
-          status: "failed",
-          message: "You cannot remove your own super-admin role",
-        };
-      }
+        // Load the target without filtering its role:
+        // rejection must work even if it became a staff account.
+        const target = await User.findById(
+          request.targetUserId,
+        )
+          .select("_id role accountStatus")
+          .session(session);
 
-      updates.role = req.body.role;
-    }
+        const beforeStatus = target?.accountStatus;
+        let afterStatus = beforeStatus;
 
-    if (Object.keys(updates).length === 0) {
-      return {
-        status: "failed",
-        message: "No allowed fields were provided to update",
-      };
-    }
+        if (isApproval) {
+          if (!target) {
+            throw new AccountStatusWorkflowError(
+              409,
+              "The target account no longer exists. Reject this request to close it.",
+            );
+          }
 
-    const before = {
-      role: user.role,
-      accountStatus: user.accountStatus,
-    };
+          if (
+            target.role !== Role.USER &&
+            target.role !== Role.PROXY
+          ) {
+            throw new AccountStatusWorkflowError(
+              409,
+              "The target is no longer an eligible customer account. Reject this request to close it.",
+            );
+          }
 
-    const updatedUser = await User.findByIdAndUpdate(
-      userId,
-      { $set: updates },
-      {
-        new: true,
-        runValidators: true,
-      }
-    ).select(
-      "_id email phoneNumber role accountStatus planStatus lastLoginAt mfa.enabled createdAt updatedAt"
+          if (target.accountStatus !== request.fromStatus) {
+            throw new AccountStatusWorkflowError(
+              409,
+              "The account status changed after submission. Reject this request and submit a fresh request if needed.",
+            );
+          }
+
+          if (
+            target.accountStatus === request.requestedStatus
+          ) {
+            throw new AccountStatusWorkflowError(
+              409,
+              "The account already has the requested status. Reject this request to close it.",
+            );
+          }
+
+          const updatedUser = await User.findOneAndUpdate(
+            {
+              _id: request.targetUserId,
+              role: { $in: [Role.USER, Role.PROXY] },
+              accountStatus: request.fromStatus,
+            },
+            {
+              $set: {
+                accountStatus: request.requestedStatus,
+              },
+            },
+            {
+              new: true,
+              runValidators: true,
+              session,
+            },
+          ).select("_id accountStatus");
+
+          if (!updatedUser) {
+            throw new AccountStatusWorkflowError(
+              409,
+              "The account changed during review. Refresh and review it again.",
+            );
+          }
+
+          afterStatus = updatedUser.accountStatus;
+        }
+
+        // Rejection reaches this point even if the target is
+        // deleted, is now staff, or has a different status.
+        const updatedRequest =
+          await AccountStatusRequest.findOneAndUpdate(
+            {
+              _id: request._id,
+              status: AccountStatusRequestStatus.PENDING,
+            },
+            {
+              $set: {
+                status: decision,
+                reviewedBy: reviewer._id,
+                reviewNote,
+                reviewedAt: new Date(),
+              },
+            },
+            {
+              new: true,
+              runValidators: true,
+              session,
+            },
+          );
+
+        if (!updatedRequest) {
+          throw new AccountStatusWorkflowError(
+            409,
+            "This request has already been reviewed.",
+          );
+        }
+
+        await AuditLog.create(
+          [
+            {
+              actorId: reviewer._id,
+
+              // Preserve the original target ID even when
+              // its user document no longer exists.
+              targetUserId: request.targetUserId,
+
+              action: isApproval
+                ? AuditAction.USER_STATUS_REQUEST_APPROVED
+                : AuditAction.USER_STATUS_REQUEST_REJECTED,
+
+              changedFields: [],
+
+              // Do not invent a current status for a deleted user.
+              before:
+                beforeStatus === undefined
+                  ? {}
+                  : { accountStatus: beforeStatus },
+
+              after:
+                afterStatus === undefined
+                  ? {}
+                  : { accountStatus: afterStatus },
+
+              reason: reviewNote,
+              statusChangeRequestId: request._id,
+            },
+          ],
+          { session },
+        );
+
+        if (isApproval) {
+          await AuditLog.create(
+            [
+              {
+                actorId: reviewer._id,
+                targetUserId: request.targetUserId,
+                action: AuditAction.USER_STATUS_CHANGED,
+                changedFields: ["accountStatus"],
+                before: {
+                  accountStatus: beforeStatus,
+                },
+                after: {
+                  accountStatus: afterStatus,
+                },
+                reason: reviewNote,
+                statusChangeRequestId: request._id,
+              },
+            ],
+            { session },
+          );
+        }
+
+        return updatedRequest.toObject();
+      },
     );
 
-    if (!updatedUser) {
+    return {
+      status: "success" as const,
+      statusCode: 200,
+      message: isApproval
+        ? "Request approved and account status updated."
+        : "Request rejected and closed. No account was changed.",
+      data: reviewedRequest,
+    };
+  } catch (error: unknown) {
+    if (error instanceof AccountStatusWorkflowError) {
       return {
-        status: "failed",
-        message: "User not found after update",
+        status: "failed" as const,
+        statusCode: error.statusCode,
+        message: error.message,
       };
     }
 
-    const changedFields = Object.keys(updates);
+    console.error("Account-status request review failed:", error);
 
-    const roleChanged =
-      updates.role !== undefined && updates.role !== before.role;
-
-    const accountStatusChanged =
-      updates.accountStatus !== undefined &&
-      updates.accountStatus !== before.accountStatus;
-
-    console.log("Creating audit log...", {
-        actorId: adminId,
-        targetUserId: userId,
-        changedFields,
-      });
-
-      const auditLog = await AuditLog.create({
-        actorId: adminId,
-        targetUserId: userId,
-        action: roleChanged
-          ? AuditAction.USER_ROLE_CHANGED
-          : accountStatusChanged
-          ? AuditAction.USER_STATUS_CHANGED
-          : AuditAction.USER_UPDATED,
-        changedFields,
-        before: {
-          role: before.role,
-          accountStatus: before.accountStatus,
-        },
-        after: {
-          role: updatedUser.role,
-          accountStatus: updatedUser.accountStatus,
-        },
-      });
-
-      console.log("Audit log saved:", auditLog._id.toString());
-
-    
-
-  } catch (error: any) {
     return {
-      status: "failed",
-      message: error.message,
+      status: "failed" as const,
+      statusCode: 500,
+      message: "Could not review the account-status request.",
     };
   }
 };
 
 
 
+// Service to change the account status of a user by a super-admin.
+export const changeAccountStatusService = async (
+  req: Request,
+) => {
+  try {
+    const actorId = req.user?.id;
+    const targetUserId = req.params.id;
+
+    if (!actorId) {
+      throw new AccountStatusWorkflowError(
+        401,
+        "Authentication is required.",
+      );
+    }
+
+    if (
+      typeof targetUserId !== "string" ||
+      !isValidObjectId(targetUserId)
+    ) {
+      throw new AccountStatusWorkflowError(
+        400,
+        "A valid user id is required.",
+      );
+    }
+
+    const accountStatus = req.body?.accountStatus;
+    const expectedStatus = req.body?.expectedStatus;
+
+    const destinations: RequestedAccountStatus[] = [
+      AccountStatus.ACTIVE,
+      AccountStatus.SUSPENDED,
+      AccountStatus.DEACTIVATED,
+    ];
+
+    if (
+      typeof accountStatus !== "string" ||
+      !destinations.includes(
+        accountStatus as RequestedAccountStatus,
+      )
+    ) {
+      throw new AccountStatusWorkflowError(
+        400,
+        "Status must be ACTIVE, SUSPENDED, or DEACTIVATED.",
+      );
+    }
+
+    if (
+      typeof expectedStatus !== "string" ||
+      !Object.values(AccountStatus).includes(
+        expectedStatus as AccountStatus,
+      )
+    ) {
+      throw new AccountStatusWorkflowError(
+        400,
+        "The account's displayed status is required.",
+      );
+    }
+
+    const reason =
+      typeof req.body?.reason === "string"
+        ? req.body.reason.trim()
+        : "";
+
+    if (reason.length < 10 || reason.length > 2000) {
+      throw new AccountStatusWorkflowError(
+        400,
+        "A reason between 10 and 2,000 characters is required.",
+      );
+    }
+
+    const updatedUser = await User.db.transaction(
+      async (session) => {
+        const actor = await User.findById(actorId)
+          .select("_id role accountStatus")
+          .session(session);
+
+        if (
+          !actor ||
+          actor.role !== Role.SUPER_ADMIN ||
+          actor.accountStatus !== AccountStatus.ACTIVE
+        ) {
+          throw new AccountStatusWorkflowError(
+            403,
+            "An active super-admin account is required.",
+          );
+        }
+
+        const target = await User.findOne({
+          _id: targetUserId,
+          role: { $in: [Role.USER, Role.PROXY] },
+        })
+          .select("_id accountStatus")
+          .session(session);
+
+        if (!target) {
+          throw new AccountStatusWorkflowError(
+            404,
+            "An eligible user account was not found.",
+          );
+        }
+
+        if (target.accountStatus !== expectedStatus) {
+          throw new AccountStatusWorkflowError(
+            409,
+            "The account status changed. Refresh before trying again.",
+          );
+        }
+
+        if (target.accountStatus === accountStatus) {
+          throw new AccountStatusWorkflowError(
+            409,
+            "The account already has this status.",
+          );
+        }
+
+        const pendingRequest =
+          await AccountStatusRequest.findOne({
+            targetUserId: target._id,
+            status: AccountStatusRequestStatus.PENDING,
+          })
+            .select("_id")
+            .session(session);
+
+        if (pendingRequest) {
+          throw new AccountStatusWorkflowError(
+            409,
+            "This account has a pending request. Review that request first.",
+          );
+        }
+
+        const updated = await User.findOneAndUpdate(
+          {
+            _id: target._id,
+            role: { $in: [Role.USER, Role.PROXY] },
+            accountStatus: expectedStatus,
+          },
+          {
+            $set: { accountStatus },
+          },
+          {
+            new: true,
+            runValidators: true,
+            session,
+          },
+        ).select(
+          "_id email phoneNumber role accountStatus planStatus createdAt updatedAt",
+        );
+
+        if (!updated) {
+          throw new AccountStatusWorkflowError(
+            409,
+            "The account changed. Refresh before trying again.",
+          );
+        }
+
+        await AuditLog.create(
+          [
+            {
+              actorId: actor._id,
+              targetUserId: target._id,
+              action: AuditAction.USER_STATUS_CHANGED,
+              changedFields: ["accountStatus"],
+              before: {
+                accountStatus: target.accountStatus,
+              },
+              after: {
+                accountStatus: updated.accountStatus,
+              },
+              reason,
+              statusChangeRequestId: null,
+            },
+          ],
+          { session },
+        );
+
+        return updated.toObject();
+      },
+    );
+
+    return {
+      status: "success" as const,
+      statusCode: 200,
+      message: "Account status updated.",
+      data: updatedUser,
+    };
+  } catch (error: unknown) {
+    if (error instanceof AccountStatusWorkflowError) {
+      return {
+        status: "failed" as const,
+        statusCode: error.statusCode,
+        message: error.message,
+      };
+    }
+
+    console.error("Direct account-status change failed:", error);
+
+    return {
+      status: "failed" as const,
+      statusCode: 500,
+      message: "Could not change the account status.",
+    };
+  }
+};
+
+
+
+// List account status requests for an admin or super admin
+export const listAccountStatusRequestsService = async (
+  req: Request,
+) => {
+  try {
+    const actorId = req.user?.id;
+
+    if (!actorId) {
+      throw new AccountStatusWorkflowError(
+        401,
+        "Authentication is required.",
+      );
+    }
+
+    const actor = await User.findById(actorId)
+      .select("_id role accountStatus")
+      .lean();
+
+    if (
+      !actor ||
+      actor.accountStatus !== AccountStatus.ACTIVE ||
+      (actor.role !== Role.ADMIN &&
+        actor.role !== Role.SUPER_ADMIN)
+    ) {
+      throw new AccountStatusWorkflowError(
+        403,
+        "An active staff account is required.",
+      );
+    }
+
+    const page = Number(req.query.pageNo ?? 1);
+    const perPage = Number(req.query.perPage ?? 15);
+
+    if (
+      !Number.isSafeInteger(page) ||
+      page < 1 ||
+      !Number.isSafeInteger(perPage) ||
+      perPage < 1 ||
+      perPage > 100 ||
+      !Number.isSafeInteger((page - 1) * perPage)
+    ) {
+      throw new AccountStatusWorkflowError(
+        400,
+        "Use a valid page number and a page size between 1 and 100.",
+      );
+    }
+
+    const status = req.query.status;
+
+    if (
+      status !== undefined &&
+      (typeof status !== "string" ||
+        !Object.values(AccountStatusRequestStatus).includes(
+          status as AccountStatusRequestStatus,
+        ))
+    ) {
+      throw new AccountStatusWorkflowError(
+        400,
+        "Invalid request-status filter.",
+      );
+    }
+
+    const isSuperAdmin = actor.role === Role.SUPER_ADMIN;
+
+    const match: Record<string, unknown> = {};
+
+    if (!isSuperAdmin) {
+      // Aggregate pipelines require an actual ObjectId.
+      match.requestedBy = new Types.ObjectId(
+        actor._id.toString(),
+      );
+    }
+
+    if (status !== undefined) {
+      match.status = status;
+    }
+
+    const [result] = await AccountStatusRequest.aggregate([
+      { $match: match },
+
+      {
+        $lookup: {
+          from: User.collection.name,
+          let: { targetId: "$targetUserId" },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ["$_id", "$$targetId"] },
+              },
+            },
+            {
+              $project: {
+                _id: 1,
+                email: 1,
+                role: 1,
+                accountStatus: 1,
+              },
+            },
+          ],
+          as: "targetUser",
+        },
+      },
+
+      {
+        $unwind: {
+          path: "$targetUser",
+          preserveNullAndEmptyArrays: isSuperAdmin,
+        },
+      },
+
+      ...(!isSuperAdmin
+        ? [
+            {
+              $match: {
+                "targetUser.role": {
+                  $in: [Role.USER, Role.PROXY],
+                },
+              },
+            },
+          ]
+        : []),
+
+      {
+        $lookup: {
+          from: User.collection.name,
+          let: { requesterId: "$requestedBy" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $eq: ["$_id", "$$requesterId"],
+                },
+              },
+            },
+            {
+              $project: {
+                _id: 1,
+                email: 1,
+              },
+            },
+          ],
+          as: "requester",
+        },
+      },
+
+      {
+        $unwind: {
+          path: "$requester",
+          preserveNullAndEmptyArrays: true,
+        },
+      },
+
+      {
+        $project: {
+          _id: 1,
+          targetUserId: 1,
+          targetUser: 1,
+          requester: 1,
+          fromStatus: 1,
+          requestedStatus: 1,
+          internalNote: 1,
+          status: 1,
+          reviewNote: 1,
+          reviewedAt: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      },
+
+      {
+        $facet: {
+          rows: [
+            { $sort: { createdAt: -1, _id: -1 } },
+            { $skip: (page - 1) * perPage },
+            { $limit: perPage },
+          ],
+          metadata: [{ $count: "total" }],
+        },
+      },
+    ]);
+
+    const total = result?.metadata?.[0]?.total ?? 0;
+
+    return {
+      status: "success" as const,
+      statusCode: 200,
+      message: "Account-status requests retrieved.",
+      data: {
+        rows: result?.rows ?? [],
+        currentPage: page,
+        totalPages: Math.max(1, Math.ceil(total / perPage)),
+        total,
+        perPage,
+      },
+    };
+  } catch (error: unknown) {
+    if (error instanceof AccountStatusWorkflowError) {
+      return {
+        status: "failed" as const,
+        statusCode: error.statusCode,
+        message: error.message,
+      };
+    }
+
+    console.error("Account-status request listing failed:", error);
+
+    return {
+      status: "failed" as const,
+      statusCode: 500,
+      message: "Could not retrieve account-status requests.",
+    };
+  }
+};
+
+
+// Admin updates a user's details (phone number, account status, role)
+export const adminUpdateUserService = async (req: Request) => {
+  try {
+    const adminId = req.user?.id;
+    const userId = req.params.id;
+
+    if (!adminId) {
+      throw new AccountStatusWorkflowError(
+        401,
+        "Authentication is required.",
+      );
+    }
+
+    if (
+      typeof userId !== "string" ||
+      !isValidObjectId(userId)
+    ) {
+      throw new AccountStatusWorkflowError(
+        400,
+        "A valid user id is required.",
+      );
+    }
+
+    const body = req.body;
+
+    if (
+      !body ||
+      typeof body !== "object" ||
+      Array.isArray(body)
+    ) {
+      throw new AccountStatusWorkflowError(
+        400,
+        "A valid update body is required.",
+      );
+    }
+
+    // This endpoint accepts profile fields only.
+    const unsupportedFields = Object.keys(body).filter(
+      (field) => field !== "phoneNumber",
+    );
+
+    if (unsupportedFields.length > 0) {
+      throw new AccountStatusWorkflowError(
+        400,
+        "Only phoneNumber can be updated here. Use the dedicated workflow for account-status changes. Role changes are not supported by this endpoint.",
+      );
+    }
+
+    if (typeof body.phoneNumber !== "string") {
+      throw new AccountStatusWorkflowError(
+        400,
+        "Phone number must be provided as a string.",
+      );
+    }
+
+    // An empty string intentionally clears the optional phone number.
+    const phoneNumber = body.phoneNumber.trim();
+
+    if (phoneNumber.length > 50) {
+      throw new AccountStatusWorkflowError(
+        400,
+        "Phone number must not exceed 50 characters.",
+      );
+    }
+
+    const result = await User.db.transaction(
+      async (session) => {
+        const admin = await User.findById(adminId)
+          .select("_id role accountStatus")
+          .session(session);
+
+        if (
+          !admin ||
+          admin.role !== Role.SUPER_ADMIN ||
+          admin.accountStatus !== AccountStatus.ACTIVE
+        ) {
+          throw new AccountStatusWorkflowError(
+            403,
+            "An active super-admin account is required.",
+          );
+        }
+
+        // Customer profile management does not modify staff accounts.
+        const user = await User.findOne({
+          _id: userId,
+          role: { $in: [Role.USER, Role.PROXY] },
+        })
+          .select(
+            "_id email phoneNumber role accountStatus planStatus lastLoginAt mfa.enabled createdAt updatedAt",
+          )
+          .session(session);
+
+        if (!user) {
+          throw new AccountStatusWorkflowError(
+            404,
+            "An eligible user account was not found.",
+          );
+        }
+
+        if ((user.phoneNumber ?? "") === phoneNumber) {
+          return {
+            changed: false,
+            user: user.toObject(),
+          };
+        }
+
+        const before = {
+          role: user.role,
+          accountStatus: user.accountStatus,
+          phoneNumber: user.phoneNumber ?? "",
+        };
+
+        const updatedUser = await User.findOneAndUpdate(
+          {
+            _id: user._id,
+            role: { $in: [Role.USER, Role.PROXY] },
+          },
+          {
+            $set: { phoneNumber },
+          },
+          {
+            new: true,
+            runValidators: true,
+            session,
+          },
+        ).select(
+          "_id email phoneNumber role accountStatus planStatus lastLoginAt mfa.enabled createdAt updatedAt",
+        );
+
+        if (!updatedUser) {
+          throw new AccountStatusWorkflowError(
+            409,
+            "The account changed during the update. Refresh and try again.",
+          );
+        }
+
+        await AuditLog.create(
+          [
+            {
+              actorId: admin._id,
+              targetUserId: user._id,
+              action: AuditAction.USER_UPDATED,
+              changedFields: ["phoneNumber"],
+              before,
+              after: {
+                role: updatedUser.role,
+                accountStatus: updatedUser.accountStatus,
+                phoneNumber: updatedUser.phoneNumber ?? "",
+              },
+            },
+          ],
+          { session },
+        );
+
+        return {
+          changed: true,
+          user: updatedUser.toObject(),
+        };
+      },
+    );
+
+    return {
+      status: "success" as const,
+      statusCode: 200,
+      message: result.changed
+        ? "User profile updated successfully."
+        : "No changes were needed.",
+      data: result.user,
+    };
+  } catch (error: unknown) {
+    if (error instanceof AccountStatusWorkflowError) {
+      return {
+        status: "failed" as const,
+        statusCode: error.statusCode,
+        message: error.message,
+      };
+    }
+
+    console.error("Admin user-profile update failed:", error);
+
+    return {
+      status: "failed" as const,
+      statusCode: 500,
+      message: "Could not update the user profile.",
+    };
+  }
+};
 
 
 
@@ -1458,7 +2868,7 @@ export class UserAnalysisService {
 
 
 
-
+// 
 export const getUsersWhoSetMyProxyService = async (
   myUserId: string
 ): Promise<ProxyUserResponse> => {
@@ -1494,10 +2904,6 @@ export const getUsersWhoSetMyProxyService = async (
 
 
 //end admin login 
-
-
-
-
 export const adminLoginService = async (
   email: string,
   password: string

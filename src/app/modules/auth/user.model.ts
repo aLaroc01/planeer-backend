@@ -32,6 +32,21 @@ const userSchema = new Schema<IUser>(
       index: true,
     },
 
+    deactivationRequestedAt: {
+      type: Date,
+      default: null,
+    },
+
+    deactivationScheduledFor: {
+      type: Date,
+      default: null,
+    },
+
+    deactivatedAt: {
+      type: Date,
+      default: null,
+    },
+
     activeArchiveRequestId: {
       type: Schema.Types.ObjectId,
       ref: "ArchiveRequest",

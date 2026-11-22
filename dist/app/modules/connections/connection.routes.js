@@ -22,6 +22,8 @@ connectionRoutes.post("/connections/search", auth_middleware_1.auth, connection_
 connectionRoutes.post("/connections/request", auth_middleware_1.auth, requireEntitledGrantor_1.requireEntitledGrantor, connection_controller_1.sendConnectionRequest);
 // Route to validate proxy invite token (called when user clicks email link)
 connectionRoutes.get("/connections/proxy/invite/:token", connection_controller_1.validateProxyInvite);
+// Route to canceling connection
+connectionRoutes.post("/connections/cancel", auth_middleware_1.auth, connection_controller_1.cancelConnectionDirectly);
 // Route for proxy user to accept invite after authenticating (called from client after validating token)
 // connectionRoutes.post("/connections/accept-proxy-invite", auth, acceptProxyInvite);
 // Route for proxy user to update information on connections

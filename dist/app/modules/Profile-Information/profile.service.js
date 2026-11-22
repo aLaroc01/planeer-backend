@@ -10,20 +10,21 @@ const path_1 = __importDefault(require("path"));
 const fs_1 = __importDefault(require("fs"));
 const accountRestriction_1 = require("../../../helpers/accountRestriction");
 const restoreExpiredArchive_1 = require("../../../helpers/restoreExpiredArchive");
+const PROFILE_UPLOAD_DIR = path_1.default.join(process.cwd(), "uploads", "profile-images");
 const ProfileCreateService = async (req) => {
-    const userId = req.user?.id;
-    const { data, onboardingType } = req.body;
     try {
+        const userId = req.user?.id;
+        const { firstName, lastName, dateOfBirth, address, city, state, zipcode, phoneNumber, onboardingType, } = req.body;
         if (!userId) {
             return {
                 status: "failed",
                 message: "Unauthorized: user ID is missing.",
             };
         }
-        if (!data || typeof data !== "object") {
+        if (!firstName?.trim() || !lastName?.trim()) {
             return {
                 status: "failed",
-                message: "Profile data is required.",
+                message: "First name and last name are required.",
             };
         }
         const existingProfile = await profile_model_1.ProfileModel.findOne({
@@ -38,21 +39,50 @@ const ProfileCreateService = async (req) => {
         const normalizedOnboardingType = typeof onboardingType === "string"
             ? onboardingType.trim().toLowerCase()
             : "grantor";
-        const mainRole = normalizedOnboardingType === "proxy"
-            ? "PROXY"
-            : "GRANTOR";
-        const profileCreate = await profile_model_1.ProfileModel.create({
-            ...data,
+        const mainRole = normalizedOnboardingType === "proxy" ? "PROXY" : "GRANTOR";
+        const profileData = {
+            firstName: firstName.trim(),
+            lastName: lastName.trim(),
+            dateOfBirth: dateOfBirth?.trim() || "",
+            address: address?.trim() || "",
+            city: city?.trim() || "",
+            state: state?.trim() || "",
+            zipcode: zipcode?.trim() || "",
+            phoneNumber: phoneNumber?.trim() || "",
             userID: userId,
             mainRole,
-        });
+        };
+        let finalImageUrl = req.body.imgUrl || null;
+        const files = req.files;
+        if (files?.image) {
+            const file = Array.isArray(files.image)
+                ? files.image[0]
+                : files.image;
+            const uploadsDir = process.env.UPLOADS_DIR || path_1.default.join(process.cwd(), "uploads");
+            if (!fs_1.default.existsSync(uploadsDir)) {
+                fs_1.default.mkdirSync(uploadsDir, { recursive: true });
+            }
+            const originalName = file.name || "image.png";
+            const safeFileName = originalName
+                .replace(/[^a-zA-Z0-9.-]/g, "_")
+                .replace(/_+/g, "_");
+            const safeName = `${Date.now()}-${safeFileName}`;
+            const uploadPath = path_1.default.join(uploadsDir, safeName);
+            await file.mv(uploadPath);
+            finalImageUrl = `/uploads/${safeName}`;
+        }
+        if (finalImageUrl) {
+            profileData.imgUrl = finalImageUrl;
+        }
+        const createdProfile = await profile_model_1.ProfileModel.create(profileData);
         return {
             status: "success",
             message: "Profile created successfully.",
-            data: profileCreate,
+            data: createdProfile,
         };
     }
     catch (error) {
+        console.error("ProfileCreateService error:", error);
         return {
             status: "failed",
             message: error?.message || "Failed to create profile data.",
@@ -61,7 +91,6 @@ const ProfileCreateService = async (req) => {
 };
 exports.ProfileCreateService = ProfileCreateService;
 const ProfileUpdateService = async (req) => {
-    console.log("FILES RAW:", req.files);
     try {
         const { firstName, lastName, dateOfBirth, address, city, state, zipcode, phoneNumber, imgUrl } = req.body;
         const user_id = req.user?.id;
@@ -105,8 +134,6 @@ const ProfileUpdateService = async (req) => {
             const safeName = `${Date.now()}-${safeFileName}`;
             const uploadPath = path_1.default.join(uploadsDir, safeName);
             await file.mv(uploadPath);
-            console.log("Saved file path:", uploadPath);
-            console.log("Exists:", fs_1.default.existsSync(uploadPath));
             finalImageUrl = `/uploads/${safeName}`;
         }
         if (finalImageUrl) {

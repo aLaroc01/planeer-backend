@@ -3,7 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.getPendingGrantorArchiveRequests = exports.restoreGrantorArchive = exports.getMyGrantorArchiveRequest = exports.reviewGrantorArchiveRequest = exports.requestGrantorArchive = exports.validateProxyInvite = exports.createDirectProxyConnectionService = exports.acceptProxyDirectly = exports.denyProxyDirectly = exports.sendConnectionRequest = exports.createProxyConnection = exports.connectionSearcher = exports.getConnectionsForUser = void 0;
+exports.getPendingGrantorArchiveRequests = exports.restoreGrantorArchive = exports.getMyGrantorArchiveRequest = exports.reviewGrantorArchiveRequest = exports.requestGrantorArchive = exports.validateProxyInvite = exports.createDirectProxyConnectionService = exports.acceptProxyDirectly = exports.denyProxyDirectly = exports.cancelConnectionDirectly = exports.sendConnectionRequest = exports.createProxyConnection = exports.connectionSearcher = exports.getConnectionsForUser = void 0;
 const user_model_1 = require("../auth/user.model");
 const connection_model_1 = __importDefault(require("./connection.model"));
 const connection_service_1 = require("../connections/connection.service");
@@ -33,7 +33,6 @@ const canAddProxy = async (grantorId, proxyUserId) => {
 const getConnectionsForUser = async (req, res) => {
     try {
         const result = await (0, connection_service_1.getConnectionsForUserService)(req);
-        console.log("getConnectionsForUser result:", result.data);
         return res.status(result.status === "success" ? 200 : 400).json(result);
     }
     catch (error) {
@@ -90,11 +89,25 @@ const sendConnectionRequest = async (req, res) => {
     }
 };
 exports.sendConnectionRequest = sendConnectionRequest;
+// Remove connection controller
+const cancelConnectionDirectly = async (req, res) => {
+    try {
+        const result = await (0, connection_service_1.cancelConnectionService)(req);
+        const statusCode = result.status === "success" ? 200 : 400;
+        return res.status(statusCode).json(result);
+    }
+    catch (error) {
+        return res.status(500).json({
+            status: "failed",
+            message: error?.message || "Failed to cancel connection",
+        });
+    }
+};
+exports.cancelConnectionDirectly = cancelConnectionDirectly;
 // Deny proxy direct from profile ( or other ) page
 const denyProxyDirectly = async (req, res) => {
     try {
         const result = await (0, connection_service_1.denyProxyDirectService)(req);
-        // console.log("updated connection id:", result.data);
         const statusCode = (result.status === "success") ? 200 : 400; // Map "success" to 200, anything else to 400
         return res.status(statusCode).json(result);
     }
@@ -110,7 +123,6 @@ exports.denyProxyDirectly = denyProxyDirectly;
 const acceptProxyDirectly = async (req, res) => {
     try {
         const result = await (0, connection_service_1.acceptProxyDirectService)(req);
-        // console.log("updated connection id:", result, ",", req.body.connId);
         const statusCode = (result.status === "success") ? 200 : 400; // Map "success" to 200, anything else to 400
         return res.status(statusCode).json(result);
     }
