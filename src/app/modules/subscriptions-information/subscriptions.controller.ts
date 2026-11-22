@@ -10,6 +10,7 @@ import {
   saveSubscriptionToDBFromPaymentLink,
   SubscriptionService,
   syncSubscriptionById,
+  requestSelfDeactivation,
 } from "./subscriptions.service";
 import AppError from "../../../errors/AppError";
 import { StatusCodes } from "http-status-codes";
@@ -447,7 +448,32 @@ export const stripeWebhookHandler = catchAsync( async (req, res) => {
 
 
 
+export const requestDeactivation = catchAsync(async (req, res) => {
+  const authenticatedId = req.user?.id;
 
+  const userId = Array.isArray(authenticatedId)
+    ? authenticatedId[0]
+    : authenticatedId;
+
+  if (!userId) {
+    throw new AppError(
+      StatusCodes.UNAUTHORIZED,
+      "Authentication is required.",
+    );
+  }
+
+  const result =
+    await requestSelfDeactivation(userId);
+
+  return sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: result.deactivated
+      ? "Your account has been deactivated."
+      : "Subscription renewal has been cancelled. Your account will be deactivated at the end of your current billing period.",
+    data: result,
+  });
+});
 
 
 
@@ -467,5 +493,6 @@ export const SubscriptionController = {
     createBillingPortalSession,
     stripeWebhookHandler,
     checkoutSuccessController,
+    requestDeactivation,
   
 };

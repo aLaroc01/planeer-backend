@@ -60,8 +60,15 @@ export const auth = async (
       user.accountStatus === AccountStatus.DEACTIVATED
     ) {
       return res.status(403).json({
+        success: false,
+        code:
+          user.accountStatus === AccountStatus.DEACTIVATED
+            ? "ACCOUNT_DEACTIVATED"
+            : "ACCOUNT_SUSPENDED",
         message:
-          "This account is not currently permitted to access the application.",
+          user.accountStatus === AccountStatus.DEACTIVATED
+            ? "This account has been deactivated."
+            : "This account is currently suspended.",
       });
     }
 

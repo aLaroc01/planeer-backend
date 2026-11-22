@@ -12,6 +12,9 @@ router.get('/details', auth, SubscriptionController.subscriptionDetails);
 router.get('/success', checkoutSuccessController);
 router.get('/cancel', SubscriptionController.orderCancel);
 router.post('/create-checkout-session/:id', auth, SubscriptionController.createCheckoutSession);
+router.post("/deactivation", auth, SubscriptionController.requestDeactivation);
+router.post("/billing-portal", auth, SubscriptionController.createBillingPortalSession);
+
 router.post('/update/:id', auth, SubscriptionController.updateSubscription);
 router.delete('/subscription/cancel/:id',  SubscriptionController.cancelSubscription);
 router.get('/monthly-earnings-stats',auth,isAdminOrSuperAdmin,SubscriptionController.monthlyEarningsStats);

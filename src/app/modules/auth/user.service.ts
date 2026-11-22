@@ -20,6 +20,8 @@ import { AuditAction } from "../audit-log/auditLog.interface";
 import { http } from "winston";
 import { isValidObjectId } from "mongoose";
 import { AccountStatusRequest } from "../account-status-request/accountStatusRequest.model";
+import AppError from "../../../errors/AppError";
+import { StatusCodes } from "http-status-codes";
 import {
   AccountStatusRequestStatus,
   RequestedAccountStatus,
@@ -309,6 +311,16 @@ export const LoginInUser = async (email: string, password: string) => {
     throw new Error("Invalid email or password");
   }
 
+  if (
+    user.accountStatus === AccountStatus.DEACTIVATED ||
+    user.accountStatus === AccountStatus.SUSPENDED
+  ) {
+    throw new AppError(
+      StatusCodes.UNAUTHORIZED,
+      "Unable to sign in. Check your credentials or contact support.",
+    );
+  }
+
   const isMatch = await bcrypt.compare(password, user.password);
 
   if (!isMatch) {
@@ -357,16 +369,49 @@ export const LoginInUser = async (email: string, password: string) => {
 
 
 
-export const getprofileService =async (req:Request) => {
+export const getprofileService = async (req: Request) => {
   try {
+    const authenticatedId = req.user?.id;
 
-    let user_id=req.user?.id;
-    let data=await User.findOne({"_id":user_id})
-    return ({status:"success",message:"User profile successfully",data:data})
-  } catch (error) {
-    return {status:'failed', data: error};
+    const userId = Array.isArray(authenticatedId)
+      ? authenticatedId[0]
+      : authenticatedId;
+
+    if (!userId) {
+      return {
+        status: "failed",
+        message: "Authentication is required.",
+        data: null,
+      };
+    }
+
+    const user = await User.findById(userId).select(
+      "-password -otp -otpExpiresAt",
+    );
+
+    if (!user) {
+      return {
+        status: "failed",
+        message: "User not found.",
+        data: null,
+      };
+    }
+
+    return {
+      status: "success",
+      message: "User profile retrieved successfully.",
+      data: user,
+    };
+  } catch (error: unknown) {
+    console.error("Profile retrieval failed:", error);
+
+    return {
+      status: "failed",
+      message: "Could not retrieve your profile.",
+      data: null,
+    };
   }
-}
+};
 
 
 

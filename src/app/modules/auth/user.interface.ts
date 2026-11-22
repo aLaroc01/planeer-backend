@@ -41,6 +41,9 @@ export interface IUser extends Document {
   role: Role;
 
   accountStatus: AccountStatus;
+  deactivationRequestedAt?: Date | null;
+  deactivationScheduledFor?: Date | null;
+  deactivatedAt?: Date | null;
   planStatus?: PlanStatus;
   planStatusChangedAt?: Date | null;
   planStatusChangedBy?: Types.ObjectId | null;
