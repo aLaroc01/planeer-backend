@@ -9,14 +9,15 @@ const router = express.Router();
 router.get('/', auth, SubscriptionController.subscriptions);
 
 router.get('/details', auth, SubscriptionController.subscriptionDetails);
+router.post('/checkout', auth, SubscriptionController.startOrResumeCheckoutHandler);
 router.get('/success', checkoutSuccessController);
 router.get('/cancel', SubscriptionController.orderCancel);
-router.post('/create-checkout-session/:id', auth, SubscriptionController.createCheckoutSession);
+// router.post('/create-checkout-session/:id', auth, SubscriptionController.createCheckoutSession);
 router.post("/deactivation", auth, SubscriptionController.requestDeactivation);
 router.post("/billing-portal", auth, SubscriptionController.createBillingPortalSession);
 
 router.post('/update/:id', auth, SubscriptionController.updateSubscription);
-router.delete('/subscription/cancel/:id',  SubscriptionController.cancelSubscription);
+router.delete('/subscription/cancel/:id', auth, SubscriptionController.cancelSubscription);
 router.get('/monthly-earnings-stats',auth,isAdminOrSuperAdmin,SubscriptionController.monthlyEarningsStats);
 router.get('/subscriptions/stats',auth,isAdmin,SubscriptionController.getMonthlyRevenueController);
 

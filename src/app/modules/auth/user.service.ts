@@ -1030,6 +1030,23 @@ export const sendForgotPasswordEmail = async (email: string) => {
 
     stage = "build-email";
 
+    const frontendUrl = process.env.FRONTEND_URL?.trim();
+
+    if (!frontendUrl) {
+      throw new Error("FRONTEND_URL is required for password reset emails.");
+    }
+
+    const verificationUrl = new URL("/verify-otp", frontendUrl);
+
+    if (
+      process.env.NODE_ENV === "production" &&
+      verificationUrl.protocol !== "https:"
+    ) {
+      throw new Error("Password recovery requires an HTTPS frontend URL.");
+    }
+
+    const verificationLink = verificationUrl.toString();
+
     const subject = "Your Planeer password reset code";
 
     const text = [
@@ -1040,7 +1057,10 @@ export const sendForgotPasswordEmail = async (email: string) => {
       `Your verification code is: ${code}`,
       "",
       `This code expires in ${expiresInMinutes} minutes.`,
-      "Enter it on the verification page to continue.",
+      "Open the password recovery page:",
+      verificationLink,
+      "",
+      "Enter your account email and the verification code to continue.",
       "",
       "If you didn't request this, you can ignore this email.",
       "Never share this code with anyone.",
@@ -1258,6 +1278,37 @@ export const sendForgotPasswordEmail = async (email: string) => {
                     text-align: center;
                   "
                 >
+                  <p style="margin: 0 0 20px; text-align: center;">
+                    <a
+                      href="${escapeHtml(verificationLink)}"
+                      style="
+                        display: inline-block;
+                        padding: 14px 24px;
+                        background-color: #4f46e5;
+                        border-radius: 8px;
+                        color: #ffffff;
+                        font-size: 15px;
+                        font-weight: 700;
+                        text-decoration: none;
+                      "
+                    >
+                      Continue password reset
+                    </a>
+                  </p>
+
+                  <p
+                    style="
+                      margin: 0 0 20px;
+                      font-size: 13px;
+                      line-height: 21px;
+                      color: #6b7280;
+                      text-align: center;
+                    "
+                  >
+                    Open the recovery page, then enter your account email
+                    and the verification code above.
+                  </p>
+
                   This code expires in
                   <strong style="color: #374151;">
                     ${expiresInMinutes} minutes

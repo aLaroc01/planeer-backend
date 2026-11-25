@@ -20,6 +20,7 @@ const subscriptions = (0, catchAsync_1.default)(async (req, res) => {
         data: null,
     });
 });
+// Get subscription details for the authenticated user
 const subscriptionDetails = (0, catchAsync_1.default)(async (req, res) => {
     const authenticatedId = req.user?.id;
     const userId = Array.isArray(authenticatedId)
@@ -75,6 +76,28 @@ const subscriptionDetails = (0, catchAsync_1.default)(async (req, res) => {
         },
     });
 });
+// Start or resume checkout for the authenticated user
+const startOrResumeCheckoutHandler = (0, catchAsync_1.default)(async (req, res) => {
+    const authenticatedId = req.user?.id;
+    const userId = Array.isArray(authenticatedId)
+        ? authenticatedId[0]
+        : authenticatedId;
+    if (!userId) {
+        throw new AppError_1.default(http_status_codes_1.StatusCodes.UNAUTHORIZED, "Authentication is required.");
+    }
+    const packageId = req.body?.packageId;
+    if (typeof packageId !== "string" || !packageId.trim()) {
+        throw new AppError_1.default(http_status_codes_1.StatusCodes.BAD_REQUEST, "A package ID is required.");
+    }
+    const result = await (0, subscriptions_service_1.startOrResumeCheckout)(String(userId), packageId.trim());
+    (0, sendResponse_1.default)(res, {
+        statusCode: http_status_codes_1.StatusCodes.OK,
+        success: true,
+        message: "Checkout status retrieved successfully.",
+        data: result,
+    });
+});
+// Cancel subscription for the authenticated user
 const cancelSubscription = (0, catchAsync_1.default)(async (req, res) => {
     (0, sendResponse_1.default)(res, {
         statusCode: http_status_codes_1.StatusCodes.NOT_IMPLEMENTED,
@@ -98,45 +121,47 @@ const cancelSubscription = (0, catchAsync_1.default)(async (req, res) => {
 //           },
 //      });
 // });
-const createCheckoutSession = (0, catchAsync_1.default)(async (req, res) => {
-    const { id } = req.user;
-    const { packageId } = req.body;
-    if (!packageId) {
-        throw new AppError_1.default(http_status_codes_1.StatusCodes.BAD_REQUEST, "Package ID is required");
-    }
-    const result = await subscriptions_service_1.SubscriptionService.createSubscriptionCheckoutSession(String(id), String(packageId));
-    (0, sendResponse_1.default)(res, {
-        statusCode: http_status_codes_1.StatusCodes.OK,
-        success: true,
-        message: "Create checkout session successfully",
-        data: {
-            sessionId: result.sessionId,
-            url: result.url,
-        },
-    });
-});
+// const createCheckoutSession = catchAsync(async (req, res) => {
+//   const { id }: any = req.user;
+//   const { packageId } = req.body;
+//   if (!packageId) {
+//     throw new AppError(StatusCodes.BAD_REQUEST, "Package ID is required");
+//   }
+//   const result = await SubscriptionService.createSubscriptionCheckoutSession(
+//     String(id),
+//     String(packageId)
+//   );
+//   sendResponse(res, {
+//     statusCode: StatusCodes.OK,
+//     success: true,
+//     message: "Create checkout session successfully",
+//     data: {
+//       sessionId: result.sessionId,
+//       url: result.url,
+//     },
+//   });
+// });
 // update subscriptions
 const updateSubscription = (0, catchAsync_1.default)(async (req, res) => {
-    // ✅ logged in user id কে string বানানো
-    const userId = Array.isArray(req.user?.id) ? req.user.id[0] : req.user?.id || "";
-    if (!userId)
-        throw new Error("Invalid user ID");
-    // ✅ package id কে string বানানো
-    const packageId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-    if (!packageId)
-        throw new Error("Invalid package ID");
-    // Use existing service method to create/upgrade a checkout session
-    const result = await subscriptions_service_1.SubscriptionService.createSubscriptionCheckoutSession(userId, packageId);
-    // const { id }: any = req.user;
-    // const packageId = req.params.id;
-    // const result = await SubscriptionService.upgradeSubscriptionToDB(id, packageId);
+    const authenticatedId = req.user?.id;
+    const userId = Array.isArray(authenticatedId)
+        ? authenticatedId[0]
+        : authenticatedId;
+    if (!userId) {
+        throw new AppError_1.default(http_status_codes_1.StatusCodes.UNAUTHORIZED, "Authentication is required.");
+    }
+    const packageId = Array.isArray(req.params.id)
+        ? req.params.id[0]
+        : req.params.id;
+    if (!packageId) {
+        throw new AppError_1.default(http_status_codes_1.StatusCodes.BAD_REQUEST, "A package ID is required.");
+    }
+    const result = await (0, subscriptions_service_1.changeSubscriptionPlan)(String(userId), packageId);
     (0, sendResponse_1.default)(res, {
         statusCode: http_status_codes_1.StatusCodes.OK,
         success: true,
-        message: 'Update checkout session successfully',
-        data: {
-            url: result.url,
-        },
+        message: "Plan-change confirmation ready.",
+        data: result,
     });
 });
 const orderCancel = (0, catchAsync_1.default)(async (req, res) => {
@@ -333,7 +358,7 @@ exports.requestDeactivation = (0, catchAsync_1.default)(async (req, res) => {
 exports.SubscriptionController = {
     subscriptions,
     subscriptionDetails,
-    createCheckoutSession,
+    //  createCheckoutSession,
     updateSubscription,
     cancelSubscription,
     getMonthlyRevenueController: exports.getMonthlyRevenueController,
@@ -346,4 +371,5 @@ exports.SubscriptionController = {
     stripeWebhookHandler: exports.stripeWebhookHandler,
     checkoutSuccessController: exports.checkoutSuccessController,
     requestDeactivation: exports.requestDeactivation,
+    startOrResumeCheckoutHandler,
 };

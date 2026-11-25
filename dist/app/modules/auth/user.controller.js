@@ -8,6 +8,7 @@ const user_service_1 = require("./user.service");
 const user_interface_1 = require("./user.interface");
 const subscriptions_service_1 = require("../subscriptions-information/subscriptions.service");
 const user_model_1 = require("./user.model");
+const profile_model_1 = require("../Profile-Information/profile.model");
 const successLogger_1 = require("../../../helpers/successLogger");
 const logger_1 = __importDefault(require("../../../helpers/logger"));
 const errorCounter_1 = require("../../../helpers/errorCounter");
@@ -275,7 +276,6 @@ exports.AdminEmail = AdminEmail;
 const codeverify = async (req, res, next) => {
     try {
         const { email, otp } = req.body ?? {};
-        console.log("Received OTP verification request with email:", email, "otp:", otp);
         if (typeof email !== "string" || !email.trim()) {
             return res.status(400).json({
                 status: "failed",
@@ -377,6 +377,40 @@ const UserList = async (req, res) => {
             { $sort: { isMatched: -1, createdAt: -1 } },
             { $skip: (pageNo - 1) * perPage },
             { $limit: perPage },
+            // Retrieve the profile linked to this user.
+            {
+                $lookup: {
+                    from: profile_model_1.ProfileModel.collection.name,
+                    localField: "_id",
+                    foreignField: "userID",
+                    as: "profile",
+                },
+            },
+            // Preserve users who do not have a profile yet.
+            {
+                $unwind: {
+                    path: "$profile",
+                    preserveNullAndEmptyArrays: true,
+                },
+            },
+            // Return only the fields needed by the dashboard.
+            {
+                $project: {
+                    _id: 1,
+                    firstName: {
+                        $ifNull: ["$profile.firstName", ""],
+                    },
+                    lastName: {
+                        $ifNull: ["$profile.lastName", ""],
+                    },
+                    email: 1,
+                    phoneNumber: 1,
+                    role: 1,
+                    accountStatus: 1,
+                    planStatus: 1,
+                    createdAt: 1,
+                },
+            },
         ]);
         res.status(200).json({
             status: "success",

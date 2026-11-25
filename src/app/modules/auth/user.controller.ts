@@ -6,6 +6,7 @@ import { adminDeleteUserService, adminEmailService, adminLoginService, adminUpda
 import { PlanStatus, Role } from "./user.interface";
 import { checkActiveSubscription } from "../subscriptions-information/subscriptions.service";
 import { User } from "./user.model";
+import { ProfileModel } from "../Profile-Information/profile.model";
 import { logSuccess } from "../../../helpers/successLogger";
 import logger from "../../../helpers/logger";
 import { getErrorCount, incrementErrorCount } from "../../../helpers/errorCounter";
@@ -377,8 +378,6 @@ export const AdminEmail = async (req: Request, res: Response, next: NextFunction
 
 
 
-
-
 // User verifies an OTP code
 export const codeverify = async (
   req: Request,
@@ -387,8 +386,7 @@ export const codeverify = async (
 ) => {
   try {
     const { email, otp } = req.body ?? {};
-    console.log("Received OTP verification request with email:", email, "otp:", otp);
-
+    
     if (typeof email !== "string" || !email.trim()) {
       return res.status(400).json({
         status: "failed",
@@ -434,11 +432,6 @@ export const codeverify = async (
     next(error);
   }
 };
-
-
-
-
-
 
 
 
@@ -513,6 +506,43 @@ export const UserList = async (req: Request, res: Response): Promise<void> => {
       { $sort: { isMatched: -1, createdAt: -1 } },
       { $skip: (pageNo - 1) * perPage },
       { $limit: perPage },
+
+      // Retrieve the profile linked to this user.
+      {
+        $lookup: {
+          from: ProfileModel.collection.name,
+          localField: "_id",
+          foreignField: "userID",
+          as: "profile",
+        },
+      },
+
+      // Preserve users who do not have a profile yet.
+      {
+        $unwind: {
+          path: "$profile",
+          preserveNullAndEmptyArrays: true,
+        },
+      },
+
+      // Return only the fields needed by the dashboard.
+      {
+        $project: {
+          _id: 1,
+          firstName: {
+            $ifNull: ["$profile.firstName", ""],
+          },
+          lastName: {
+            $ifNull: ["$profile.lastName", ""],
+          },
+          email: 1,
+          phoneNumber: 1,
+          role: 1,
+          accountStatus: 1,
+          planStatus: 1,
+          createdAt: 1,
+        },
+      },
     ]);
 
     res.status(200).json({
