@@ -27,7 +27,6 @@ router.get('/premium-content', auth, subscriptionGuard, (req, res) => {
     res.send('This is premium content for active subscribers only.');
 });
 
-router.post( '/stripe/webhook', stripeWebhookHandler);
 
 
 
