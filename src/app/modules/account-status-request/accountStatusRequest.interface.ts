@@ -1,5 +1,5 @@
 import { Document, Types } from "mongoose";
-import { AccountStatus } from "../auth/user.interface";
+import { AccountStatus, Role } from "../auth/user.interface";
 
 export enum AccountStatusRequestStatus {
   PENDING = "PENDING",

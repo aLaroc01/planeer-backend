@@ -47,6 +47,7 @@ connectionRoutes.get("/connections/proxy/invite/:token", validateProxyInvite);
 // Route to canceling connection
 connectionRoutes.post("/connections/cancel", auth, cancelConnectionDirectly,);
 
+
 // Route for proxy user to accept invite after authenticating (called from client after validating token)
 // connectionRoutes.post("/connections/accept-proxy-invite", auth, acceptProxyInvite);
 

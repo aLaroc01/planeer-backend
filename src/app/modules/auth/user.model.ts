@@ -123,7 +123,46 @@ const userSchema = new Schema<IUser>(
       enum: Object.values(Role),
       default: Role.USER,
     },
-  },
+    emailVerificationTokenHash: { 
+      type: String, 
+      default: null, 
+      select: false, 
+      index: true 
+    },
+
+    emailVerificationExpiresAt: { 
+      type: Date, 
+      default: null, 
+      select: false 
+    },
+
+    emailVerificationSentAt: { 
+      type: Date, 
+      default: null, 
+      select: false 
+    },
+
+    emailVerifiedAt: { 
+      type: Date, 
+      default: null 
+    },
+    inviteTokenHash: { 
+      type: String, 
+      default: null, 
+      select: false, 
+      index: true 
+    },
+    inviteExpiresAt: { 
+      type: Date, 
+      default: null, 
+      select: false 
+    },
+    invitedBy: { 
+      type: Schema.Types.ObjectId, 
+      ref: "User", 
+      default: null 
+    },
+    },
   {
     timestamps: true,
     versionKey: false,

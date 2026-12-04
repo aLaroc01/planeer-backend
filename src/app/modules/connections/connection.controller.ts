@@ -23,34 +23,36 @@ import { PlanStatus, Role } from "../auth/user.interface";
 import mongoose from "mongoose";
 import { restoreExpiredArchive } from "../../../helpers/restoreExpiredArchive";
 import { Subscription } from "../../modules/subscriptions-information/subscriptions.model"
+import { assertUserNotRestricted } from "../../../helpers/accountRestriction";
+import { Types } from "mongoose";
 
 
 const getProxyEmail = (body: any) =>
   String(body.proxyEmail || body.email || "").trim().toLowerCase();
 
+const MAX_PROXIES = 2;
 
+export const canAddProxy = async (grantorId: string, proxyUserId?: string | null) => {
+  const currentUser = await User.findById(grantorId).select("_id");
 
-
-const canAddProxy = async (grantorId: string, proxyUserId?: string | null) => {
-  const currentUser = await User.findById(grantorId);
   if (!currentUser) {
     return { ok: false, message: "Current user not found" };
-  }
-
-  const currentProxyCount = Array.isArray(currentUser.proxysetId)
-    ? currentUser.proxysetId.length
-    : 0;
-
-  if (currentProxyCount >= 2) {
-    return { ok: false, message: "You can only have 2 proxies" };
   }
 
   if (proxyUserId && String(currentUser._id) === String(proxyUserId)) {
     return { ok: false, message: "You cannot add yourself as a proxy" };
   }
 
+  const currentProxyCount = await Connection.countDocuments({
+    grantorId: new Types.ObjectId(grantorId),
+    status: { $in: ["invited", "active"] },
+  });
+
+  if (currentProxyCount >= MAX_PROXIES) {
+    return { ok: false, message: `You can only have ${MAX_PROXIES} proxies` };
+  }
+
   return { ok: true, currentUser };
-  
 };
 
 // Check if the current user can add a proxy.
@@ -86,7 +88,6 @@ export const connectionSearcher = async (req: Request, res: Response) => {
 
 // createProxyConnectionService is implemented in ../connections/connection.service
 // Local implementation removed to avoid duplicate declaration with the imported symbol.
-
 export const createProxyConnection = async (req: Request, res: Response) => {
   try{
     const result = await createProxyConnectionService(req);
@@ -174,7 +175,7 @@ export const acceptProxyDirectly = async (req: Request, res: Response) => {
 export const createDirectProxyConnectionService = async (req: Request) => {
   try {
     const currentUserId = req.user?.id;
-    const proxyEmail = getProxyEmail(req.body.proxyId);
+    const proxyEmail = String(req.body.proxyEmail || "").trim().toLowerCase();
 
     if (!currentUserId) {
       return { status: "failed", message: "Unauthorized" };
@@ -184,42 +185,70 @@ export const createDirectProxyConnectionService = async (req: Request) => {
       return { status: "failed", message: "Proxy email is required" };
     }
 
-    const currentUser = await User.findById(currentUserId);
+    const restriction = await assertUserNotRestricted(currentUserId);
+
+    if (!restriction.allowed) {
+      return { status: "failed", message: restriction.message };
+    }
+
+    const currentUser = await User.findById(currentUserId).select("email");
+
     if (!currentUser) {
       return { status: "failed", message: "Current user not found" };
     }
 
-    const proxyUser = await User.findOne({ email: proxyEmail });
+    if (currentUser.email?.toLowerCase() === proxyEmail) {
+      return { status: "failed", message: "You can't add yourself as a proxy" };
+    }
+
+    const proxyUser = await User.findOne({ email: proxyEmail }).select("_id");
+
     if (!proxyUser) {
       return { status: "failed", message: "No user found with that email" };
     }
 
     const canAdd = await canAddProxy(currentUserId, String(proxyUser._id));
+
     if (!canAdd.ok) {
       return { status: "failed", message: canAdd.message };
     }
 
-    const alreadyAdded = Array.isArray(currentUser.proxysetId)
-      ? currentUser.proxysetId.some((id) => String(id) === String(proxyUser._id))
-      : false;
+    const grantorObjectId = new Types.ObjectId(currentUserId);
 
-    if (alreadyAdded) {
-      return { status: "failed", message: "This proxy is already added" };
+    const existing = await Connection.findOne({
+      status: { $in: ["invited", "active"] },
+      $or: [
+        { grantorId: grantorObjectId, proxyUserId: proxyUser._id },
+        { grantorId: proxyUser._id, proxyUserId: grantorObjectId },
+      ],
+    });
+
+    if (existing) {
+      return {
+        status: "failed",
+        message:
+          existing.status === "active"
+            ? "You're already connected with this person"
+            : "A connection request with this person is already pending",
+      };
     }
 
-    currentUser.proxysetId = currentUser.proxysetId || [];
-    currentUser.proxysetId.push(proxyUser._id);
-    await currentUser.save();
+    const connection = await Connection.create({
+      grantorId: grantorObjectId,
+      proxyEmail,
+      proxyUserId: proxyUser._id,
+      status: "invited",
+    });
 
     return {
       status: "success",
-      message: "Proxy added successfully",
-      data: currentUser,
+      message: "Connection request sent successfully",
+      data: connection,
     };
   } catch (error: any) {
     return {
       status: "failed",
-      message: error.message || "Something went wrong",
+      message: error?.message || "Something went wrong",
     };
   }
 };
@@ -753,6 +782,8 @@ export const reviewGrantorArchiveRequest = async (
     return next(error);
   }
 };
+
+
 
 const isValidObjectId = (value: unknown): value is string =>
   typeof value === "string" && mongoose.Types.ObjectId.isValid(value);

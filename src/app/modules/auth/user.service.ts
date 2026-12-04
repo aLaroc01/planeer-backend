@@ -26,8 +26,7 @@ import {
   AccountStatusRequestStatus,
   RequestedAccountStatus,
 } from "../account-status-request/accountStatusRequest.interface";
-
-
+import { createVerificationToken, hashToken, EMAIL_VERIFICATION_TTL_MS, RESEND_COOLDOWN_MS } from "../../../helpers/emailVerification.helper";
 
 type PipelineStage = any;
 
@@ -61,7 +60,7 @@ declare global {
 
 // }
 
-class AccountStatusWorkflowError extends Error {
+export class AccountStatusWorkflowError extends Error {
   constructor(
     public readonly statusCode: number,
     message: string,
@@ -264,7 +263,7 @@ export const createAccountStatusRequestService = async (
 
 
 
-
+// Service to handle existing user creation and validation
 export const existingUser = async (body: any) => {
   const { phoneNumber, email, password } = body;
 
@@ -289,12 +288,17 @@ export const existingUser = async (body: any) => {
     "imgUrl"
   ];
 
-  // Create new user with calculated percentage
+  
   const newUser = new User({
-    ...body,
-    password: hashedPassword,
-    // userPercentage: userPercentage
-  });
+  email: body.email,
+  phoneNumber: body.phoneNumber,
+  yearStarted: body.yearStarted,
+  imgUrl: body.imgUrl,
+  password: hashedPassword,
+  // Clients may choose USER or PROXY only; never admin or staff roles.
+  role: body.role === Role.PROXY ? Role.PROXY : Role.USER,
+  accountStatus: AccountStatus.PENDING_VERIFICATION,
+});
   
 
   await newUser.save();
@@ -304,21 +308,83 @@ export const existingUser = async (body: any) => {
 
 
 
+//
+export const sendVerificationEmail = async (user: { _id: unknown; email: string }) => {
+  const { token, tokenHash, expiresAt } = createVerificationToken();
+
+  await User.updateOne(
+    { _id: user._id },
+    {
+      $set: {
+        emailVerificationTokenHash: tokenHash,
+        emailVerificationExpiresAt: expiresAt,
+        emailVerificationSentAt: new Date(),
+      },
+    },
+  );
+
+  const link = `${config.frontend_url}/verify-email?token=${token}`;
+
+  await SendEmail(
+    user.email,
+    "Confirm your Planeer email address",
+    `Confirm your email to activate your account: ${link}\n\nThis link expires in 24 hours. If you didn't create an account, ignore this email.`,
+    `<p>Confirm your email to activate your Planeer account.</p>
+     <p><a href="${link}">Confirm my email</a></p>
+     <p>This link expires in 24 hours. If you didn't create an account, you can ignore this email.</p>`,
+  );
+};
+
+export const verifyEmail = async (token: string) => {
+  if (!/^[a-f0-9]{64}$/.test(token)) {
+    throw new AppError(StatusCodes.BAD_REQUEST, "Invalid or expired verification link.");
+  }
+
+  // One atomic update: single-use, unexpired, and only for pending accounts.
+  const user = await User.findOneAndUpdate(
+    {
+      emailVerificationTokenHash: hashToken(token),
+      emailVerificationExpiresAt: { $gt: new Date() },
+      accountStatus: AccountStatus.PENDING_VERIFICATION,
+    },
+    {
+      $set: { accountStatus: AccountStatus.ACTIVE, emailVerifiedAt: new Date() },
+      $unset: {
+        emailVerificationTokenHash: "",
+        emailVerificationExpiresAt: "",
+        emailVerificationSentAt: "",
+      },
+    },
+    { new: true },
+  );
+
+  if (!user) {
+    throw new AppError(StatusCodes.BAD_REQUEST, "Invalid or expired verification link.");
+  }
+
+  return { email: user.email };
+};
+
+export const resendVerificationEmail = async (email: string) => {
+  const user = await User.findOne({
+    email: String(email).trim(),
+    accountStatus: AccountStatus.PENDING_VERIFICATION,
+  }).select("+emailVerificationSentAt");
+
+  const sentAt = user?.emailVerificationSentAt?.getTime() ?? 0;
+
+  if (user && Date.now() - sentAt > RESEND_COOLDOWN_MS) {
+    await sendVerificationEmail(user);
+  }
+  // The caller always returns the same generic response.
+};
+
+
 export const LoginInUser = async (email: string, password: string) => {
   const user = await User.findOne({ email });
 
   if (!user) {
     throw new Error("Invalid email or password");
-  }
-
-  if (
-    user.accountStatus === AccountStatus.DEACTIVATED ||
-    user.accountStatus === AccountStatus.SUSPENDED
-  ) {
-    throw new AppError(
-      StatusCodes.UNAUTHORIZED,
-      "Unable to sign in. Check your credentials or contact support.",
-    );
   }
 
   const isMatch = await bcrypt.compare(password, user.password);
@@ -327,11 +393,15 @@ export const LoginInUser = async (email: string, password: string) => {
     throw new Error("Invalid email or password");
   }
 
-  await User.findByIdAndUpdate(user._id, {
-    $set: {
-      lastLoginAt: new Date(),
-    },
-  });
+  const isRestricted =
+    user.accountStatus === AccountStatus.DEACTIVATED ||
+    user.accountStatus === AccountStatus.SUSPENDED;
+
+  if (!isRestricted) {
+    await User.findByIdAndUpdate(user._id, {
+      $set: { lastLoginAt: new Date() },
+    });
+  }
 
   const jwtSecret = config.jwt_secret;
 
@@ -2687,6 +2757,8 @@ export const adminUpdateUserService = async (req: Request) => {
     };
   }
 };
+
+
 
 
 

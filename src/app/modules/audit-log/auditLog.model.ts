@@ -36,17 +36,21 @@ const auditLogSchema = new Schema<IAuditLog>(
     before: {
       role: { type: String },
       accountStatus: { type: String },
+      phoneNumber: { type: String },
     },
 
     after: {
       role: { type: String },
       accountStatus: { type: String },
+      phoneNumber: { type: String },
     },
     reason: {
       type: String,
       trim: true,
       maxlength: 2000,
     },
+    
+
 
     statusChangeRequestId: {
       type: Schema.Types.ObjectId,

@@ -3,6 +3,8 @@ import jwt from "jsonwebtoken";
 import { config } from "../config";
 import { User } from "../modules/auth/user.model";
 import { AccountStatus } from "../modules/auth/user.interface";
+import rateLimit from "express-rate-limit";
+
 
 interface AuthenticatedRequest extends Request {
   user?: any;
@@ -140,16 +142,30 @@ export const isAdminOrSuperAdmin = (
   next();
 };
 
-export const isCorporate = (
-  req: AuthenticatedRequest,
-  res: Response,
-  next: NextFunction
-) => {
-  if (req.user?.role !== "corporate") {
-    return res.status(403).json({
-      message: "Access denied. Corporate users only.",
-    });
-  }
+// export const isCorporate = (
+//   req: AuthenticatedRequest,
+//   res: Response,
+//   next: NextFunction
+// ) => {
+//   if (req.user?.role !== "corporate") {
+//     return res.status(403).json({
+//       message: "Access denied. Corporate users only.",
+//     });
+//   }
 
-  next();
-};
+//   next();
+// };
+
+// Rate limiter for verification endpoints
+export const verificationLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  limit: 10, // 10 attempts per IP per window
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    statusCode: 429,
+    message: "Too many attempts. Please try again later.",
+  },
+});
+

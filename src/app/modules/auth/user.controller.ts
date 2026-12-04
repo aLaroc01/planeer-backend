@@ -2,7 +2,8 @@ import { NextFunction, Request, Response } from "express";
 import { adminDeleteUserService, adminEmailService, adminLoginService, adminUpdateUserService, codeVerification,  existingUser,  
    getAllOwnUserDataService, getAllUserDataService,  getallUsers, getCountsService, getNewUsersLast10DaysService, getprofileService, 
    getProxysetData, getUsersWhoAddedMeAsProxyService, getUsersWhoSetMyProxyService,LoginInUser,  ProxysetService, searchUsersService,  
-   updatePassword, UserAnalysisService, userSelfUpdateService, adminSendPasswordResetService, sendForgotPasswordEmail } from "./user.service";
+   updatePassword, UserAnalysisService, userSelfUpdateService, adminSendPasswordResetService, sendForgotPasswordEmail,
+   sendVerificationEmail } from "./user.service";
 import { PlanStatus, Role } from "./user.interface";
 import { checkActiveSubscription } from "../subscriptions-information/subscriptions.service";
 import { User } from "./user.model";
@@ -13,35 +14,40 @@ import { getErrorCount, incrementErrorCount } from "../../../helpers/errorCounte
  import jwt from "jsonwebtoken";
  import { config } from './../../config/index';
  import bcrypt from "bcryptjs";
+import AppError from "../../../errors/AppError";
+import { StatusCodes } from "http-status-codes";
+
+
 
 
 
 // User registration controller
-export const registerUser = async (
-  req: Request,
-  res: Response,
-  next: NextFunction
-) => {
+export const registerUser = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const user = await existingUser(req.body);
-  
-       // password get করা
-      const { password } = req.body;
-     const isMatch = await bcrypt.compare(password, user.password);
-        if (!isMatch) {
-            throw new Error("Invalid password");
-        }
-    
-        const token = jwt.sign(
-            { userId: user._id.toString(), 
-              role: user.role,
-              
-            },
-            config.jwt_secret as string, { expiresIn: "1d" }
-        );
 
-      logSuccess(req, "User registered successfully", { userId: user._id.toString(), email: user.email });
-    return res.status(201).json({success: true,message: "User registered successfully",statusCode: 201, data:{ _id: user._id.toString() ,phoneNumber: user.phoneNumber,email: user.email,role: user.role, token:token },meta: null});
+    let verificationEmailSent = true;
+    try {
+      await sendVerificationEmail(user);
+    } catch (error) {
+      verificationEmailSent = false;
+      console.error("Verification email failed", { userId: user._id.toString() });
+    }
+
+    logSuccess(req, "User registered successfully", { userId: user._id.toString() });
+
+    return res.status(201).json({
+      success: true,
+      message: "Account created. Check your email to confirm your address.",
+      statusCode: 201,
+      data: {
+        _id: user._id.toString(),
+        email: user.email,
+        accountStatus: user.accountStatus,
+        verificationEmailSent,
+      },
+      meta: null,
+    });
   } catch (error) {
     next(error);
   }
@@ -386,7 +392,7 @@ export const codeverify = async (
 ) => {
   try {
     const { email, otp } = req.body ?? {};
-    
+
     if (typeof email !== "string" || !email.trim()) {
       return res.status(400).json({
         status: "failed",
@@ -980,3 +986,4 @@ export const adminUpdateUser = async (
 
   res.json(result);
 };
+

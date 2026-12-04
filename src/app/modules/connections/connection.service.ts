@@ -8,6 +8,9 @@ import { SendEmail } from "../../../helpers/emailHelper";
 import Checklist from "../checklist/checklist.model";
 import mongoose from "mongoose";
 import { assertUserNotRestricted } from "../../../helpers/accountRestriction";
+import crypto from "crypto";
+import { buildProxyInviteEmail } from "./sendProxyInviteEmail";
+import { canAddProxy } from "./connection.controller";
 
 
 /**
@@ -469,121 +472,158 @@ export const sendConnectionRequestService = async (
 
 export const createProxyConnectionService = async (req: Request) => {
   try {
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173"; // replace with your frontend URL
+    const frontendUrl = process.env.FRONTEND_URL;
     const currentUserId = req.user?.id;
-    const email = String(req.body.email || "").trim().toLowerCase();
-    const grantorName = req.body.grantorFullname || "Someone";
-    const verifyLink = `${frontendUrl}/proxy-signup?email=${encodeURIComponent(
-      email
-    )}`;
+    const email = String(req.body.email || req.body.proxyEmail || "")
+      .trim()
+      .toLowerCase();
+      
+    // 1. Basic input checks
+    if (!frontendUrl) {
+      return { status: "failed", message: "FRONTEND_URL is not configured" };
+    }
 
-    const restriction = await assertUserNotRestricted(currentUserId);
-
-    if (!restriction.allowed) {
-      return {
-        status: "failed",
-        message: restriction.message,
-      };
+    if (!currentUserId) {
+      return { status: "failed", message: "Current user not found." };
     }
 
     if (!email) {
       return { status: "failed", message: "Proxy email is required" };
     }
 
-    // Optional: enforce max 2 proxies for this grantor by counting Connections
-    const activeProxyCount = await Connection.countDocuments({
-      grantorId: currentUserId,
-      email: email,
-      status: { $in: ["active", "invited"] }, // count both active and invited to enforce limit upfront
-    });
-    if (activeProxyCount >= 1) {
-      return { status: "failed", message: "You already have this proxy listed" };
-    };
-    
+    // 2. Is the grantor allowed to do this?
+    const restriction = await assertUserNotRestricted(currentUserId);
 
-    // Check for existing invited/active connection with same grantor+email
-    const existingConnection = await User.findOne({
-      grantorId: currentUserId,
-      status: { $in: ["invited", "active"] },
-    });
+    if (!restriction.allowed) {
+      return { status: "failed", message: restriction.message };
+    }
 
-    if (existingConnection) {
+    // 3. Grantor details (name comes from the database, not the request)
+    const [grantor, grantorProfile] = await Promise.all([
+      User.findById(currentUserId).select("email"),
+      ProfileModel.findOne({ userID: currentUserId }).select("firstName lastName"),
+    ]);
+
+    if (grantor?.email && grantor.email.toLowerCase() === email) {
+      return { status: "failed", message: "You can't add yourself as a proxy" };
+    }
+
+    const grantorName =
+      [grantorProfile?.firstName, grantorProfile?.lastName]
+        .filter(Boolean)
+        .join(" ") || "Someone";
+
+    // 4. Does this email already belong to a real account?
+    const targetUser = await User.findOne({ email }).select("_id otpPurpose");
+
+    const isRegisteredUser =
+      Boolean(targetUser) && targetUser?.get("otpPurpose") !== "proxy-verification";
+
+    if (isRegisteredUser) {
       return {
         status: "failed",
-        message: "This proxy is already invited or connected",
+        message:
+          "This person already has an account. Send a connection request instead.",
       };
     }
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes: 10 * 60 * 1000 ms
+    // 5. Is there already a connection with this person?
+    const currentUserObjectId = new Types.ObjectId(currentUserId);
 
-    // If you want to keep inviteToken as well:
-    // const inviteToken = crypto.randomBytes(32).toString("hex");
+    const existing = await Connection.findOne({
+      status: { $in: ["invited", "active"] },
+      $or: [
+        { grantorId: currentUserObjectId, proxyEmail: email },
+        ...(targetUser
+          ? [
+              { grantorId: currentUserObjectId, proxyUserId: targetUser._id },
+              { grantorId: targetUser._id, proxyUserId: currentUserObjectId },
+            ]
+          : []),
+      ],
+    });
 
-    await User.updateOne(
-       { email },
-      {
-        $set: {
-          email,
-          otp,
-          otpExpiresAt,
-          otpPurpose: "proxy-verification",
-        },
-      },
-      { upsert: true }
-    );
+    if (existing?.status === "active") {
+      return {
+        status: "failed",
+        message: "You're already connected with this person",
+      };
+    }
 
-    // Send email with OTP and verification link
-    const subject = "Planeer Proxy Invitation";
-    const text = "This code expires in 10 minutes.";
-    const htmlContent = `
-      <p>You've been invited to be a proxy by ${grantorName}.</p>
-      <p>Your verification code is: <strong>${otp}</strong>. This code expires in 10 minutes.</p>
-      <p>Click this link to complete your signup: 
-        <a href="${verifyLink}">${verifyLink}</a>
-      </p>
-    `;
+    if (existing?.proxyUserId) {
+      return {
+        status: "failed",
+        message: "A connection request with this person is already pending",
+      };
+    }
 
-    await SendEmail(email, subject, text, htmlContent);
+    // 5b. Enforce the 2-proxy limit, but only for brand-new invites
+    if (!existing) {
+      const canAdd = await canAddProxy(currentUserId);
 
-// 
-    if (activeProxyCount === 0) {
-      const connection = await Connection.create({
-        grantorId: currentUserId,
+      if (!canAdd.ok) {
+        return { status: "failed", message: canAdd.message };
+      }
+    }
+
+    // 6. Create the code
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+    // 7. Save first (new invite, or refresh the existing email-only invite)
+    let message: string;
+
+    if (existing) {
+      await Connection.updateOne(
+        { _id: existing._id },
+        { $set: { otp, otpExpiresAt } },
+      );
+      message = "Resent proxy connection email successfully";
+    } else {
+      await Connection.create({
+        grantorId: currentUserObjectId,
         proxyEmail: email,
-        proxyUserId: null, // will be set when proxy finishes signup
+        proxyUserId: null,
         otp,
         otpExpiresAt,
         otpPurpose: "proxy-verification",
         status: "invited",
       });
-
-      return {
-        status: "success",
-        message: "Proxy connection email sent successfully",
-      };
+      message = "Proxy connection email sent successfully";
     }
-    else if (activeProxyCount === 1) {
-      const connection = await Connection.updateOne(
-        { grantorId: currentUserId, proxyEmail: email },
+
+    // 8. Keep the invite stub in sync (never touches a real account)
+    if (!targetUser || targetUser?.get("otpPurpose") === "proxy-verification") {
+      await User.updateOne(
+        { email },
         {
           $set: {
+            email,
             otp,
             otpExpiresAt,
-          }
-        }
+            otpPurpose: "proxy-verification",
+          },
+        },
+        { upsert: true },
       );
+    }
 
-      return {
-        status: "success",
-        message: "Resent Proxy connection email successfully",
-        data: connection,
-      };
-    };
+    // 9. Send the email last
+    const verifyLink = `${frontendUrl}/proxy-signup?email=${encodeURIComponent(email)}`;
+
+    await sendProxyInviteEmail({
+      to: email,
+      inviteUrl: verifyLink,
+      grantorName,
+      otp,
+      expiresInMinutes: 10,
+    });
+
+    return { status: "success", message };
   } catch (error: any) {
     return {
       status: "failed",
-      message: error.message || "Something went wrong",
+      message: error?.message || "Something went wrong",
     };
   }
 };
@@ -679,39 +719,37 @@ export const cancelConnectionService = async (req: Request) => {
           await connection.save({ session });
         }
 
+        if (connection.proxyEmail) {
+          const otherInvite = await Connection.exists({
+            _id: { $ne: connection._id },
+            proxyEmail: connection.proxyEmail,
+            status: "invited",
+          }).session(session);
+
+          if (!otherInvite) {
+            await User.updateOne(
+              { email: connection.proxyEmail, otpPurpose: "proxy-verification" },
+              { $set: { otp: null, otpExpiresAt: null } },
+              { session },
+            );
+          }
+        }
+
         if (connection.proxyUserId) {
-          await User.updateOne(
-            { _id: connection.grantorId },
-            {
-              $pull: {
-                proxysetId: connection.proxyUserId,
+          await Checklist.updateOne(
+            { userId: connection.grantorId },
+            [
+              {
+                $set: {
+                  primaryProxyId: {
+                    $cond: [{ $eq: ["$primaryProxyId", connection.proxyUserId] }, null, "$primaryProxyId"],
+                  },
+                  secondaryProxyId: {
+                    $cond: [{ $eq: ["$secondaryProxyId", connection.proxyUserId] }, null, "$secondaryProxyId"],
+                  },
+                },
               },
-            },
-            { session },
-          );
-          const checklistFilter = {
-            userId: connection.grantorId,
-          };
-
-          await Checklist.updateOne(
-            {
-              ...checklistFilter,
-              primaryProxyId: connection.proxyUserId,
-            },
-            {
-              $set: { primaryProxyId: null },
-            },
-            { session },
-          );
-
-          await Checklist.updateOne(
-            {
-              ...checklistFilter,
-              secondaryProxyId: connection.proxyUserId,
-            },
-            {
-              $set: { secondaryProxyId: null },
-            },
+            ],
             { session },
           );
         }

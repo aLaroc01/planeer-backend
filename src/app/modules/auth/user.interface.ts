@@ -68,7 +68,15 @@ export interface IUser extends Document {
 
   createdAt: Date;
   updatedAt: Date;
+  emailVerificationTokenHash?: string | null;
+  emailVerificationExpiresAt?: Date | null;
+  emailVerificationSentAt?: Date | null;
+  emailVerifiedAt?: Date | null;
+  inviteTokenHash?: string | null;
+  inviteExpiresAt?: Date | null;
+  invitedBy?: Types.ObjectId | null;
 }
+
 
 // types/proxyUser.types.ts
 export type ProxyUser = {

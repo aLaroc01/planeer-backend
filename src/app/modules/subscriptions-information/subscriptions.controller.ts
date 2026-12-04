@@ -61,6 +61,16 @@ const subscriptionDetails = catchAsync(async (req, res) => {
     .sort({ createdAt: -1 })
     .lean();
 
+  console.log(
+    "[subscriptionDetails]",
+    subscriptions.map((s: any) => ({
+      status: s.status,
+      stripeStatus: s.stripeStatus,
+      currentPeriodEnd: s.currentPeriodEnd,
+      trialEnd: s.trialEnd,
+    })),
+  );  
+
   const now = Date.now();
 
   const isFutureDate = (value: unknown): boolean => {

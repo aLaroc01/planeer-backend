@@ -4,8 +4,9 @@ import { adminDeleteUser, AdminEmail, adminLoginController, adminUpdateUser,
     getAllProxysetController, getAllUserDataController, getCounts, getNewUsersLast10Days, 
     GetProfileData, getSystemPerformance, getUsersWhoAddedMeAsProxyController, getUsersWhoSetMyProxy, 
     loginUser,  ProxysetController, registerUser, searchUsersController, 
-    UserAnalysisController, UserList, userSelfUpdate, getAccountStatus, adminSendPasswordReset, forgotPasswordController  } from "./user.controller";
-import { auth, isAdminOrSuperAdmin } from './../../middleware/auth.middleware';
+    UserAnalysisController, UserList, userSelfUpdate, getAccountStatus, adminSendPasswordReset, 
+    forgotPasswordController, } from "./user.controller";
+import { auth, isAdmin, isAdminOrSuperAdmin, isSuperAdmin } from '../../middleware/auth.middleware';
 
 
 
@@ -76,13 +77,13 @@ router.get("/my-proxy-users",auth, getUsersWhoSetMyProxy);
 
 // ADMIN ROUTES
 // admin Registration 
-router.post("/adminregister",registerUser)
+router.post("/adminregister",registerUser);
 
 // admin  routes
-router.post("/adminlogin",adminLoginController)
+router.post("/adminlogin",adminLoginController);
 
 // admin  routes
-router.post("/AdminEmail",AdminEmail)
+router.post("/AdminEmail",AdminEmail);
 
 // User List with Pagination
 // router.get("/pagenationlist/:pageNo/:perPage/:searchKeyword",auth,isAdmin, UserList);
@@ -108,8 +109,6 @@ router.put("/adminUpdateUser/:id", auth, isAdminOrSuperAdmin,adminUpdateUser)
 
 // system performance api 
 router.get("/performance",auth, isAdminOrSuperAdmin, getSystemPerformance);
-
-
 
 
 
