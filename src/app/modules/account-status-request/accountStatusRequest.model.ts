@@ -52,6 +52,12 @@ const accountStatusRequestSchema =
         required: true,
       },
 
+      source: { 
+        type: String, 
+        enum: ["STAFF", "SELF"], 
+        default: "STAFF" 
+      },
+
       reviewedBy: {
         type: Schema.Types.ObjectId,
         ref: "User",

@@ -21,6 +21,7 @@ export interface IAccountStatusRequest extends Document {
 
   internalNote: string;
   status: AccountStatusRequestStatus;
+  source: string;
 
   reviewedBy: Types.ObjectId | null;
   reviewNote: string | null;

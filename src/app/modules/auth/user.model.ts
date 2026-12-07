@@ -23,6 +23,11 @@ const userSchema = new Schema<IUser>(
     otp: { type: String },
     otpExpiresAt: { type: Date },
     otpVerified: { type: Boolean, default: false },
+    otpPurpose: {
+      type: String,
+      enum: ["proxy-verification", null],
+      default: null,
+    },
 
     // New: admin account status
     accountStatus: {
@@ -44,6 +49,17 @@ const userSchema = new Schema<IUser>(
 
     deactivatedAt: {
       type: Date,
+      default: null,
+    },
+
+    deletionScheduledFor: {
+      type: Date,
+      default: null,
+    },
+
+    deactivationSource: {
+      type: String,
+      enum: ["SELF", "STAFF", null],
       default: null,
     },
 
@@ -181,6 +197,7 @@ userSchema.virtual("profile", {
 userSchema.index({
   planStatus: 1,
   archiveExpiresAt: 1,
+  deletionScheduledFor: 1
 });
 
 export const User = model<IUser>("User", userSchema);

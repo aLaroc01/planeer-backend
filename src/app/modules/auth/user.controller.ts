@@ -3,7 +3,8 @@ import { adminDeleteUserService, adminEmailService, adminLoginService, adminUpda
    getAllOwnUserDataService, getAllUserDataService,  getallUsers, getCountsService, getNewUsersLast10DaysService, getprofileService, 
    getProxysetData, getUsersWhoAddedMeAsProxyService, getUsersWhoSetMyProxyService,LoginInUser,  ProxysetService, searchUsersService,  
    updatePassword, UserAnalysisService, userSelfUpdateService, adminSendPasswordResetService, sendForgotPasswordEmail,
-   sendVerificationEmail } from "./user.service";
+   sendVerificationEmail, 
+   getDeactivationsService} from "./user.service";
 import { PlanStatus, Role } from "./user.interface";
 import { checkActiveSubscription } from "../subscriptions-information/subscriptions.service";
 import { User } from "./user.model";
@@ -16,6 +17,7 @@ import { getErrorCount, incrementErrorCount } from "../../../helpers/errorCounte
  import bcrypt from "bcryptjs";
 import AppError from "../../../errors/AppError";
 import { StatusCodes } from "http-status-codes";
+import catchAsync from "../../../shared/catchAsync";
 
 
 
@@ -300,7 +302,21 @@ export const getAllProxysetController = async (req: Request, res: Response) => {
 
 
 
+// Controller to get deactivations with filtering and pagination
+export const getDeactivations = catchAsync(async (req, res) => {
+  const result = await getDeactivationsService({
+    state: req.query.state as any,
+    pageNo: Number(req.query.pageNo),
+    perPage: Number(req.query.perPage),
+    search: req.query.search as string | undefined,
+  });
 
+  res.status(StatusCodes.OK).json({
+    success: true,
+    message: "Deactivations retrieved successfully",
+    data: result,
+  });
+});
 
 
 

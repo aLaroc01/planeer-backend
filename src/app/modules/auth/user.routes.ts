@@ -5,7 +5,8 @@ import { adminDeleteUser, AdminEmail, adminLoginController, adminUpdateUser,
     GetProfileData, getSystemPerformance, getUsersWhoAddedMeAsProxyController, getUsersWhoSetMyProxy, 
     loginUser,  ProxysetController, registerUser, searchUsersController, 
     UserAnalysisController, UserList, userSelfUpdate, getAccountStatus, adminSendPasswordReset, 
-    forgotPasswordController, } from "./user.controller";
+    forgotPasswordController,
+    getDeactivations, } from "./user.controller";
 import { auth, isAdmin, isAdminOrSuperAdmin, isSuperAdmin } from '../../middleware/auth.middleware';
 
 
@@ -43,6 +44,9 @@ router.post("/codeverify",codeverify);
 
 // codeverify  routes
 router.post("/auth/forgot-password", forgotPasswordController);
+
+// Account deactivation request
+router.post("/account-deactivation-request", auth, adminUpdateUser);
 
 // router.get("/alldata-percentage/:userId",auth, alldatapercentage);
 
@@ -110,6 +114,8 @@ router.put("/adminUpdateUser/:id", auth, isAdminOrSuperAdmin,adminUpdateUser)
 // system performance api 
 router.get("/performance",auth, isAdminOrSuperAdmin, getSystemPerformance);
 
+// Get deactivations with filtering and pagination
+router.get("admin/deactivations", auth, isAdminOrSuperAdmin, getDeactivations);
 
 
 

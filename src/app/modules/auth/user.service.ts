@@ -2760,6 +2760,57 @@ export const adminUpdateUserService = async (req: Request) => {
 
 
 
+// Service to get deactivations with filtering and pagination
+export const getDeactivationsService = async (query: {
+  state?: "scheduled" | "deactivated" | "all";
+  pageNo?: number;
+  perPage?: number;
+  search?: string;
+}) => {
+  const state = query.state ?? "all";
+  const pageNo = Math.max(Number(query.pageNo) || 1, 1);
+  const perPage = Math.min(Math.max(Number(query.perPage) || 10, 1), 100);
+
+  const match: Record<string, any> = {
+    role: { $in: [Role.USER, Role.PROXY] },
+  };
+
+  if (state === "scheduled") {
+    match.accountStatus = AccountStatus.ACTIVE;
+    match.deactivationRequestedAt = { $ne: null };
+  } else if (state === "deactivated") {
+    match.accountStatus = AccountStatus.DEACTIVATED;
+  } else {
+    match.$or = [
+      { accountStatus: AccountStatus.ACTIVE, deactivationRequestedAt: { $ne: null } },
+      { accountStatus: AccountStatus.DEACTIVATED },
+    ];
+  }
+
+  if (query.search?.trim()) {
+    const rx = new RegExp(query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    match.email = rx;
+  }
+
+  const [rows, total] = await Promise.all([
+    User.find(match)
+      .select(
+        "email role accountStatus deactivationSource deactivationRequestedAt deactivationScheduledFor deactivatedAt deletionScheduledFor",
+      )
+      .sort({ deactivationRequestedAt: -1, deactivatedAt: -1 })
+      .skip((pageNo - 1) * perPage)
+      .limit(perPage)
+      .lean(),
+    User.countDocuments(match),
+  ]);
+
+  return {
+    rows,
+    total,
+    currentPage: pageNo,
+    totalPages: Math.max(Math.ceil(total / perPage), 1),
+  };
+};
 
 
 export const getCountsService = async (req: Request) => {

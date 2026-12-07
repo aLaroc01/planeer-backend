@@ -7,6 +7,7 @@ import {
   reviewAccountStatusRequest,
 } from "./accountStatus.controller";
 import { inviteAdminController, acceptInviteController, revokeAdminInviteController, listPendingAdminInvitesController } from "./adminInvite.controller";
+import { getDeactivations } from "../auth/user.controller";
 
 
 const router = Router();
@@ -35,6 +36,9 @@ router.post("/admin/invite", auth, isSuperAdmin, inviteAdminController);
 
 // admin accept invite route
 router.post("/admin/accept-invite", verificationLimiter, acceptInviteController);
+
+// Get deactivations with filtering and pagination
+router.get("/admin/deactivations", auth, isAdminOrSuperAdmin, getDeactivations);
 
 
 export const AdminRouter = router;

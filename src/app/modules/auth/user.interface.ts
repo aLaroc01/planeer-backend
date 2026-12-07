@@ -36,6 +36,7 @@ export interface IUser extends Document {
   otp?: string | null;
   otpExpiresAt?: Date | null;
   otpVerified: boolean;
+  otpPurpose?: "proxy-verification" | null;
 
   activeArchiveRequestId?: Types.ObjectId | null;
   role: Role;
@@ -44,6 +45,8 @@ export interface IUser extends Document {
   deactivationRequestedAt?: Date | null;
   deactivationScheduledFor?: Date | null;
   deactivatedAt?: Date | null;
+  deletionScheduledFor?: Date | null;
+  deactivationSource?: "SELF" | "STAFF" | null;
   planStatus?: PlanStatus;
   planStatusChangedAt?: Date | null;
   planStatusChangedBy?: Types.ObjectId | null;
@@ -61,7 +64,7 @@ export interface IUser extends Document {
   proxysetId: Types.ObjectId[];
   grantorsetId?: Types.ObjectId[];
 
-  stripeCustomerId: string;
+  stripeCustomerId?: string | null;
   isSubscribed?: boolean;
   hasUsedFreeTrial?: boolean;
   freeTrialUsedAt?: Date | null;
