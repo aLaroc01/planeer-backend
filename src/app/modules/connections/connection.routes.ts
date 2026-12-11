@@ -5,7 +5,7 @@ import {
   createProxyConnection,
   createDirectProxyConnectionService,
   validateProxyInvite,
-  // acceptProxyInvite,
+  // proxySignup,
   requestGrantorArchive,
   getMyGrantorArchiveRequest,
   reviewGrantorArchiveRequest,
@@ -49,7 +49,7 @@ connectionRoutes.post("/connections/cancel", auth, cancelConnectionDirectly,);
 
 
 // Route for proxy user to accept invite after authenticating (called from client after validating token)
-// connectionRoutes.post("/connections/accept-proxy-invite", auth, acceptProxyInvite);
+// connectionRoutes.post("/connections/accept-proxy-invite", auth, proxySignup);
 
 // Route for proxy user to update information on connections
 // connectionRoutes.post("/connections/proxy/update", auth, updateConnectionProxyInfo)

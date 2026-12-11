@@ -20,6 +20,11 @@ const userSchema = new mongoose_1.Schema({
     otp: { type: String },
     otpExpiresAt: { type: Date },
     otpVerified: { type: Boolean, default: false },
+    otpPurpose: {
+        type: String,
+        enum: ["proxy-verification", null],
+        default: null,
+    },
     // New: admin account status
     accountStatus: {
         type: String,
@@ -37,6 +42,15 @@ const userSchema = new mongoose_1.Schema({
     },
     deactivatedAt: {
         type: Date,
+        default: null,
+    },
+    deletionScheduledFor: {
+        type: Date,
+        default: null,
+    },
+    deactivationSource: {
+        type: String,
+        enum: ["SELF", "STAFF", null],
         default: null,
     },
     activeArchiveRequestId: {
@@ -104,6 +118,42 @@ const userSchema = new mongoose_1.Schema({
         enum: Object.values(user_interface_1.Role),
         default: user_interface_1.Role.USER,
     },
+    emailVerificationTokenHash: {
+        type: String,
+        default: null,
+        select: false,
+        index: true
+    },
+    emailVerificationExpiresAt: {
+        type: Date,
+        default: null,
+        select: false
+    },
+    emailVerificationSentAt: {
+        type: Date,
+        default: null,
+        select: false
+    },
+    emailVerifiedAt: {
+        type: Date,
+        default: null
+    },
+    inviteTokenHash: {
+        type: String,
+        default: null,
+        select: false,
+        index: true
+    },
+    inviteExpiresAt: {
+        type: Date,
+        default: null,
+        select: false
+    },
+    invitedBy: {
+        type: mongoose_1.Schema.Types.ObjectId,
+        ref: "User",
+        default: null
+    },
 }, {
     timestamps: true,
     versionKey: false,
@@ -119,5 +169,6 @@ userSchema.virtual("profile", {
 userSchema.index({
     planStatus: 1,
     archiveExpiresAt: 1,
+    deletionScheduledFor: 1
 });
 exports.User = (0, mongoose_1.model)("User", userSchema);

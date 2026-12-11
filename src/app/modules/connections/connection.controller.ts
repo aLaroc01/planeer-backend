@@ -11,6 +11,7 @@ import {
   denyProxyDirectService,
   sendConnectionRequestService,
   cancelConnectionService,
+  proxySignupService,
 } from "../connections/connection.service";
 import { ProfileGetService } from "../Profile-Information/profile.service";
 import {
@@ -84,6 +85,19 @@ export const connectionSearcher = async (req: Request, res: Response) => {
   }
 }
 
+
+export const proxySignup = async (req: Request, res: Response) => {
+
+  try {
+    const result = await proxySignupService(req.body);
+    return res.status(result.statusCode ?? 200).json(result);
+  } catch (error: any) {
+    return res.status(500).json({
+      status: "failed",
+      message: error.message || "Something went wrong",
+    });
+  }
+};
 
 
 // createProxyConnectionService is implemented in ../connections/connection.service

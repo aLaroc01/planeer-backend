@@ -386,6 +386,8 @@ export const getDeactivations = catchAsync(async (req, res) => {
 
 
 // Example: Admin Email
+
+
 export const AdminEmail = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const result = await adminEmailService(req);
@@ -645,11 +647,6 @@ export const getCounts = async (req: Request, res: Response): Promise<void> => {
 
 
 
-
-
-
-
-
 // User analysis controller
 export class UserAnalysisController {
   static async getAnalysis(req: Request, res: Response) {
@@ -696,6 +693,8 @@ export class UserAnalysisController {
 // };
 
 // Get all data for the logged-in user
+
+
 export const getAllOwnUserDataController = async (req: Request, res: Response) => {
   try {
     // ✅ Handle string | string[] safely
@@ -781,9 +780,6 @@ export const getAllUserDataController = async (
 };
 
 
-
-
-
 // export const getAllUserDataController = async (req: Request, res: Response) => {
 //   try {
 //     const requestedUserId = req.params.userId;
@@ -812,6 +808,8 @@ export const getAllUserDataController = async (
 
 
 // Get users who added the logged-in user as a proxy
+
+
 export const getUsersWhoAddedMeAsProxyController = async (
   req: Request,
   res: Response
@@ -841,8 +839,6 @@ export const getUsersWhoAddedMeAsProxyController = async (
     });
   }
 };
-
-
 
 
 // Get users for whom the logged-in user has set as a proxy
@@ -921,11 +917,6 @@ export const adminLoginController = async (
     next(error);
   }
 };
-
-
-
-
-
 
 
 

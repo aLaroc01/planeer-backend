@@ -43,6 +43,11 @@ const accountStatusRequestSchema = new mongoose_1.Schema({
         default: accountStatusRequest_interface_1.AccountStatusRequestStatus.PENDING,
         required: true,
     },
+    source: {
+        type: String,
+        enum: ["STAFF", "SELF"],
+        default: "STAFF"
+    },
     reviewedBy: {
         type: mongoose_1.Schema.Types.ObjectId,
         ref: "User",

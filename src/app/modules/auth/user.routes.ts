@@ -7,6 +7,7 @@ import { adminDeleteUser, AdminEmail, adminLoginController, adminUpdateUser,
     UserAnalysisController, UserList, userSelfUpdate, getAccountStatus, adminSendPasswordReset, 
     forgotPasswordController,
     getDeactivations, } from "./user.controller";
+import { proxySignup } from "../connections/connection.controller";
 import { auth, isAdmin, isAdminOrSuperAdmin, isSuperAdmin } from '../../middleware/auth.middleware';
 
 
@@ -59,6 +60,9 @@ router.post("/account-deactivation-request", auth, adminUpdateUser);
 
 // proxyset user
 router.post("/proxyset/:proxysetId",auth,ProxysetController);
+
+// proxy sign up 
+router.post("/proxy-signup", proxySignup);
 
 router.get("/getAllProxyset/:id",auth,getAllProxysetController);
 
@@ -113,11 +117,6 @@ router.put("/adminUpdateUser/:id", auth, isAdminOrSuperAdmin,adminUpdateUser)
 
 // system performance api 
 router.get("/performance",auth, isAdminOrSuperAdmin, getSystemPerformance);
-
-// Get deactivations with filtering and pagination
-router.get("admin/deactivations", auth, isAdminOrSuperAdmin, getDeactivations);
-
-
 
 
 

@@ -26,7 +26,7 @@ const connectionSchema = new mongoose_1.default.Schema({
     proxyRole: {
         type: String,
         enum: ["primary", "secondary"],
-        default: "primary",
+        default: undefined,
         index: true,
     },
     inviteToken: {

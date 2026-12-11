@@ -26,5 +26,4 @@ router.get('/subscriptions/stats', auth_middleware_1.auth, auth_middleware_1.isA
 router.get('/premium-content', auth_middleware_1.auth, subscriptionGuard_1.subscriptionGuard, (req, res) => {
     res.send('This is premium content for active subscribers only.');
 });
-router.post('/stripe/webhook', subscriptions_controller_1.stripeWebhookHandler);
 exports.SubscriptionRoutes = router;

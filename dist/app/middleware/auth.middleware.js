@@ -3,11 +3,12 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.isCorporate = exports.isAdminOrSuperAdmin = exports.isSuperAdmin = exports.isAdmin = exports.auth = void 0;
+exports.verificationLimiter = exports.isAdminOrSuperAdmin = exports.isSuperAdmin = exports.isAdmin = exports.auth = void 0;
 const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
 const config_1 = require("../config");
 const user_model_1 = require("../modules/auth/user.model");
 const user_interface_1 = require("../modules/auth/user.interface");
+const express_rate_limit_1 = __importDefault(require("express-rate-limit"));
 const auth = async (req, res, next) => {
     let stage = "read-authorization";
     try {
@@ -93,12 +94,27 @@ const isAdminOrSuperAdmin = (req, res, next) => {
     next();
 };
 exports.isAdminOrSuperAdmin = isAdminOrSuperAdmin;
-const isCorporate = (req, res, next) => {
-    if (req.user?.role !== "corporate") {
-        return res.status(403).json({
-            message: "Access denied. Corporate users only.",
-        });
-    }
-    next();
-};
-exports.isCorporate = isCorporate;
+// export const isCorporate = (
+//   req: AuthenticatedRequest,
+//   res: Response,
+//   next: NextFunction
+// ) => {
+//   if (req.user?.role !== "corporate") {
+//     return res.status(403).json({
+//       message: "Access denied. Corporate users only.",
+//     });
+//   }
+//   next();
+// };
+// Rate limiter for verification endpoints
+exports.verificationLimiter = (0, express_rate_limit_1.default)({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    limit: 10, // 10 attempts per IP per window
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    message: {
+        success: false,
+        statusCode: 429,
+        message: "Too many attempts. Please try again later.",
+    },
+});

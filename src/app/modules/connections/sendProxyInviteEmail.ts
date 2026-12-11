@@ -38,11 +38,19 @@ const escapeHtml = (value: string) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
+const formatExpiry = (minutes: number) => {
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60;
+    return hours === 1 ? "1 hour" : `${hours} hours`;
+  }
+  return `${minutes} minutes`;
+};    
+
 export const buildProxyInviteEmail = (
   link: string,
   grantorName: string,
   otp: string,
-  expiresInMinutes = 10,
+  expiresInMinutes = 60,
 ) => {
   const safeLink = escapeHtml(link);
   const safeGrantorName = escapeHtml(grantorName);
@@ -54,7 +62,7 @@ export const buildProxyInviteEmail = (
     `${grantorName} has invited you to be a proxy on Planeer.`,
     "",
     `Your verification code is: ${otp}`,
-    `This code expires in ${expiresInMinutes} minutes.`,
+    `This code expires in ${formatExpiry(expiresInMinutes)}.`,
     "",
     "Complete your signup:",
     link,
@@ -110,7 +118,7 @@ export const buildProxyInviteEmail = (
                 </tr>
               </table>
               <p style="margin:8px 0 0 0;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#6b7280;">
-                This code expires in ${expiresInMinutes} minutes.
+                This code expires in ${formatExpiry(expiresInMinutes)}.
               </p>
             </td>
           </tr>

@@ -3,7 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.adminUpdateUser = exports.getSystemPerformance = exports.adminLoginController = exports.getUsersWhoSetMyProxy = exports.getUsersWhoAddedMeAsProxyController = exports.getAllUserDataController = exports.getAllOwnUserDataController = exports.UserAnalysisController = exports.getCounts = exports.adminSendPasswordReset = exports.getNewUsersLast10Days = exports.UserList = exports.forgetPassword = exports.codeverify = exports.AdminEmail = exports.getAllProxysetController = exports.ProxysetController = exports.searchUsersController = exports.GetAllProfile = exports.adminDeleteUser = exports.userSelfUpdate = exports.GetProfileData = exports.getAccountStatus = exports.forgotPasswordController = exports.loginUser = exports.registerUser = void 0;
+exports.adminUpdateUser = exports.getSystemPerformance = exports.adminLoginController = exports.getUsersWhoSetMyProxy = exports.getUsersWhoAddedMeAsProxyController = exports.getAllUserDataController = exports.getAllOwnUserDataController = exports.UserAnalysisController = exports.getCounts = exports.adminSendPasswordReset = exports.getNewUsersLast10Days = exports.UserList = exports.forgetPassword = exports.codeverify = exports.AdminEmail = exports.getDeactivations = exports.getAllProxysetController = exports.ProxysetController = exports.searchUsersController = exports.GetAllProfile = exports.adminDeleteUser = exports.userSelfUpdate = exports.GetProfileData = exports.getAccountStatus = exports.forgotPasswordController = exports.loginUser = exports.registerUser = void 0;
 const user_service_1 = require("./user.service");
 const user_interface_1 = require("./user.interface");
 const subscriptions_service_1 = require("../subscriptions-information/subscriptions.service");
@@ -12,24 +12,33 @@ const profile_model_1 = require("../Profile-Information/profile.model");
 const successLogger_1 = require("../../../helpers/successLogger");
 const logger_1 = __importDefault(require("../../../helpers/logger"));
 const errorCounter_1 = require("../../../helpers/errorCounter");
-const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
-const index_1 = require("./../../config/index");
-const bcryptjs_1 = __importDefault(require("bcryptjs"));
+const http_status_codes_1 = require("http-status-codes");
+const catchAsync_1 = __importDefault(require("../../../shared/catchAsync"));
 // User registration controller
 const registerUser = async (req, res, next) => {
     try {
         const user = await (0, user_service_1.existingUser)(req.body);
-        // password get করা
-        const { password } = req.body;
-        const isMatch = await bcryptjs_1.default.compare(password, user.password);
-        if (!isMatch) {
-            throw new Error("Invalid password");
+        let verificationEmailSent = true;
+        try {
+            await (0, user_service_1.sendVerificationEmail)(user);
         }
-        const token = jsonwebtoken_1.default.sign({ userId: user._id.toString(),
-            role: user.role,
-        }, index_1.config.jwt_secret, { expiresIn: "1d" });
-        (0, successLogger_1.logSuccess)(req, "User registered successfully", { userId: user._id.toString(), email: user.email });
-        return res.status(201).json({ success: true, message: "User registered successfully", statusCode: 201, data: { _id: user._id.toString(), phoneNumber: user.phoneNumber, email: user.email, role: user.role, token: token }, meta: null });
+        catch (error) {
+            verificationEmailSent = false;
+            console.error("Verification email failed", { userId: user._id.toString() });
+        }
+        (0, successLogger_1.logSuccess)(req, "User registered successfully", { userId: user._id.toString() });
+        return res.status(201).json({
+            success: true,
+            message: "Account created. Check your email to confirm your address.",
+            statusCode: 201,
+            data: {
+                _id: user._id.toString(),
+                email: user.email,
+                accountStatus: user.accountStatus,
+                verificationEmailSent,
+            },
+            meta: null,
+        });
     }
     catch (error) {
         next(error);
@@ -209,6 +218,20 @@ const getAllProxysetController = async (req, res) => {
     return res.json(result);
 };
 exports.getAllProxysetController = getAllProxysetController;
+// Controller to get deactivations with filtering and pagination
+exports.getDeactivations = (0, catchAsync_1.default)(async (req, res) => {
+    const result = await (0, user_service_1.getDeactivationsService)({
+        state: req.query.state,
+        pageNo: Number(req.query.pageNo),
+        perPage: Number(req.query.perPage),
+        search: req.query.search,
+    });
+    res.status(http_status_codes_1.StatusCodes.OK).json({
+        success: true,
+        message: "Deactivations retrieved successfully",
+        data: result,
+    });
+});
 // export const alldatapercentage = async (req: Request, res: Response) => {
 //   try {
 //     const { userId } = req.params;

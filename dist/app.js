@@ -28,6 +28,7 @@ const auditLog_routes_1 = require("./app/modules/audit-log/auditLog.routes");
 const support_routes_1 = require("./app/modules/support/support.routes");
 const checklist_routes_1 = require("./app/modules/checklist/checklist.routes");
 const support_request_routes_1 = require("./app/modules/support-request/support-request.routes");
+const admin_routes_1 = require("./app/modules/admin/admin.routes");
 // Controllers / middleware / helpers
 const subscriptions_controller_1 = require("./app/modules/subscriptions-information/subscriptions.controller");
 const subscriptionExpire_cron_1 = require("./app/modules/subscriptions-information/subscriptionExpire.cron");
@@ -218,6 +219,7 @@ app.use("/api/v1/audit-logs", auditLog_routes_1.AuditLogRoutes);
 app.use("/api/v1", support_routes_1.SupportRoutes);
 app.use("/api/v1", checklist_routes_1.ChecklistRoutes);
 app.use("/api/v1", support_request_routes_1.SupportRequestRoutes);
+app.use("/api/v1", admin_routes_1.AdminRouter);
 // app.use("/api/v1/", authRoutes);
 /*
 |--------------------------------------------------------------------------

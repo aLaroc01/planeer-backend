@@ -25,7 +25,7 @@ connectionRoutes.get("/connections/proxy/invite/:token", connection_controller_1
 // Route to canceling connection
 connectionRoutes.post("/connections/cancel", auth_middleware_1.auth, connection_controller_1.cancelConnectionDirectly);
 // Route for proxy user to accept invite after authenticating (called from client after validating token)
-// connectionRoutes.post("/connections/accept-proxy-invite", auth, acceptProxyInvite);
+// connectionRoutes.post("/connections/accept-proxy-invite", auth, proxySignup);
 // Route for proxy user to update information on connections
 // connectionRoutes.post("/connections/proxy/update", auth, updateConnectionProxyInfo)
 // Route for proxy user to request archive of grantor information on connections

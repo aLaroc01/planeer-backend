@@ -29,10 +29,12 @@ const auditLogSchema = new mongoose_1.Schema({
     before: {
         role: { type: String },
         accountStatus: { type: String },
+        phoneNumber: { type: String },
     },
     after: {
         role: { type: String },
         accountStatus: { type: String },
+        phoneNumber: { type: String },
     },
     reason: {
         type: String,

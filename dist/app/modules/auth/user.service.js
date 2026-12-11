@@ -36,7 +36,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.adminLoginService = exports.getUsersWhoSetMyProxyService = exports.UserAnalysisService = exports.getCountsService = exports.adminUpdateUserService = exports.listAccountStatusRequestsService = exports.changeAccountStatusService = exports.reviewAccountStatusRequestService = exports.getNewUsersLast10DaysService = exports.getUserList = exports.updatePassword = exports.codeVerification = exports.verifyProxyOtp = exports.adminSendPasswordResetService = exports.resetPasswordService = exports.verifyOtpService = exports.sendForgotPasswordEmail = exports.adminEmailService = exports.getUsersWhoAddedMeAsProxyService = exports.getAllUserDataService = exports.getAllOwnUserDataService = exports.getUserFullProfileService = exports.getProxysetData = exports.ProxysetService = exports.searchUsersService = exports.getallUsers = exports.createEmptyProfileForSignedInUser = exports.userSelfUpdateService = exports.adminDeleteUserService = exports.getprofileService = exports.LoginInUser = exports.existingUser = exports.createAccountStatusRequestService = void 0;
+exports.adminLoginService = exports.getUsersWhoSetMyProxyService = exports.UserAnalysisService = exports.getCountsService = exports.getDeactivationsService = exports.adminUpdateUserService = exports.listAccountStatusRequestsService = exports.changeAccountStatusService = exports.reviewAccountStatusRequestService = exports.getNewUsersLast10DaysService = exports.getUserList = exports.updatePassword = exports.codeVerification = exports.verifyProxyOtp = exports.adminSendPasswordResetService = exports.resetPasswordService = exports.verifyOtpService = exports.sendForgotPasswordEmail = exports.adminEmailService = exports.getUsersWhoAddedMeAsProxyService = exports.getAllUserDataService = exports.getAllOwnUserDataService = exports.getUserFullProfileService = exports.getProxysetData = exports.ProxysetService = exports.searchUsersService = exports.getallUsers = exports.createEmptyProfileForSignedInUser = exports.userSelfUpdateService = exports.adminDeleteUserService = exports.getprofileService = exports.LoginInUser = exports.resendVerificationEmail = exports.verifyEmail = exports.sendVerificationEmail = exports.existingUser = exports.createAccountStatusRequestService = exports.AccountStatusWorkflowError = void 0;
 // // "use strict";
 const user_model_1 = require("./user.model");
 const bcryptjs_1 = __importDefault(require("bcryptjs"));
@@ -60,18 +60,7 @@ const accountStatusRequest_model_1 = require("../account-status-request/accountS
 const AppError_1 = __importDefault(require("../../../errors/AppError"));
 const http_status_codes_1 = require("http-status-codes");
 const accountStatusRequest_interface_1 = require("../account-status-request/accountStatusRequest.interface");
-//  export const existingUser=async (phoneNumber: string, email: string, password: string) => {
-//     // Check if user already exists
-//     const user = await User.findOne({ $or: [{ phoneNumber }, { email }] });
-//     if (user) {
-//         throw new Error("User already exists");
-//     }
-//     const hsedpassword = await bcrypt.hash(password, 10);
-//     // Create new user
-//     const newUser = new User({ phoneNumber, email, password:hsedpassword });
-//     await newUser.save();
-//     return newUser;
-// }
+const emailVerification_helper_1 = require("../../../helpers/emailVerification.helper");
 class AccountStatusWorkflowError extends Error {
     statusCode;
     constructor(statusCode, message) {
@@ -80,6 +69,7 @@ class AccountStatusWorkflowError extends Error {
         this.name = "AccountStatusWorkflowError";
     }
 }
+exports.AccountStatusWorkflowError = AccountStatusWorkflowError;
 const createAccountStatusRequestService = async (req) => {
     try {
         const actorId = req.user?.id;
@@ -202,6 +192,7 @@ const createAccountStatusRequestService = async (req) => {
     }
 };
 exports.createAccountStatusRequestService = createAccountStatusRequestService;
+// Service to handle existing user creation and validation
 const existingUser = async (body) => {
     const { phoneNumber, email, password } = body;
     // Check if user already exists
@@ -222,34 +213,87 @@ const existingUser = async (body) => {
         "phoneNumber",
         "imgUrl"
     ];
-    // Create new user with calculated percentage
     const newUser = new user_model_1.User({
-        ...body,
+        email: body.email,
+        phoneNumber: body.phoneNumber,
+        yearStarted: body.yearStarted,
+        imgUrl: body.imgUrl,
         password: hashedPassword,
-        // userPercentage: userPercentage
+        // Clients may choose USER or PROXY only; never admin or staff roles.
+        role: body.role === user_interface_1.Role.PROXY ? user_interface_1.Role.PROXY : user_interface_1.Role.USER,
+        accountStatus: user_interface_1.AccountStatus.PENDING_VERIFICATION,
     });
     await newUser.save();
     return newUser;
 };
 exports.existingUser = existingUser;
+// Service to handle sending verification emails to users
+const sendVerificationEmail = async (user) => {
+    const { token, tokenHash, expiresAt } = (0, emailVerification_helper_1.createVerificationToken)();
+    await user_model_1.User.updateOne({ _id: user._id }, {
+        $set: {
+            emailVerificationTokenHash: tokenHash,
+            emailVerificationExpiresAt: expiresAt,
+            emailVerificationSentAt: new Date(),
+        },
+    });
+    const link = `${index_1.config.frontend_url}/verify-email?token=${token}`;
+    await (0, emailHelper_1.SendEmail)(user.email, "Confirm your Planeer email address", `Confirm your email to activate your account: ${link}\n\nThis link expires in 24 hours. If you didn't create an account, ignore this email.`, `<p>Confirm your email to activate your Planeer account.</p>
+     <p><a href="${link}">Confirm my email</a></p>
+     <p>This link expires in 24 hours. If you didn't create an account, you can ignore this email.</p>`);
+};
+exports.sendVerificationEmail = sendVerificationEmail;
+const verifyEmail = async (token) => {
+    if (!/^[a-f0-9]{64}$/.test(token)) {
+        throw new AppError_1.default(http_status_codes_1.StatusCodes.BAD_REQUEST, "Invalid or expired verification link.");
+    }
+    // One atomic update: single-use, unexpired, and only for pending accounts.
+    const user = await user_model_1.User.findOneAndUpdate({
+        emailVerificationTokenHash: (0, emailVerification_helper_1.hashToken)(token),
+        emailVerificationExpiresAt: { $gt: new Date() },
+        accountStatus: user_interface_1.AccountStatus.PENDING_VERIFICATION,
+    }, {
+        $set: { accountStatus: user_interface_1.AccountStatus.ACTIVE, emailVerifiedAt: new Date() },
+        $unset: {
+            emailVerificationTokenHash: "",
+            emailVerificationExpiresAt: "",
+            emailVerificationSentAt: "",
+        },
+    }, { new: true });
+    if (!user) {
+        throw new AppError_1.default(http_status_codes_1.StatusCodes.BAD_REQUEST, "Invalid or expired verification link.");
+    }
+    return { email: user.email };
+};
+exports.verifyEmail = verifyEmail;
+const resendVerificationEmail = async (email) => {
+    const user = await user_model_1.User.findOne({
+        email: String(email).trim(),
+        accountStatus: user_interface_1.AccountStatus.PENDING_VERIFICATION,
+    }).select("+emailVerificationSentAt");
+    const sentAt = user?.emailVerificationSentAt?.getTime() ?? 0;
+    if (user && Date.now() - sentAt > emailVerification_helper_1.RESEND_COOLDOWN_MS) {
+        await (0, exports.sendVerificationEmail)(user);
+    }
+    // The caller always returns the same generic response.
+};
+exports.resendVerificationEmail = resendVerificationEmail;
 const LoginInUser = async (email, password) => {
     const user = await user_model_1.User.findOne({ email });
     if (!user) {
         throw new Error("Invalid email or password");
     }
-    if (user.accountStatus === user_interface_1.AccountStatus.DEACTIVATED ||
-        user.accountStatus === user_interface_1.AccountStatus.SUSPENDED) {
-        throw new AppError_1.default(http_status_codes_1.StatusCodes.UNAUTHORIZED, "Unable to sign in. Check your credentials or contact support.");
-    }
     const isMatch = await bcryptjs_1.default.compare(password, user.password);
     if (!isMatch) {
         throw new Error("Invalid email or password");
     }
-    await user_model_1.User.findByIdAndUpdate(user._id, {
-        $set: {
-            lastLoginAt: new Date(),
-        },
-    });
+    const isRestricted = user.accountStatus === user_interface_1.AccountStatus.DEACTIVATED ||
+        user.accountStatus === user_interface_1.AccountStatus.SUSPENDED;
+    if (!isRestricted) {
+        await user_model_1.User.findByIdAndUpdate(user._id, {
+            $set: { lastLoginAt: new Date() },
+        });
+    }
     const jwtSecret = index_1.config.jwt_secret;
     if (typeof jwtSecret !== "string" ||
         !jwtSecret.trim()) {
@@ -361,43 +405,6 @@ const adminDeleteUserService = async (req) => {
     }
 };
 exports.adminDeleteUserService = adminDeleteUserService;
-// export const userSelfUpdateService = async (req: Request) => {
-//   try {
-//     const userId = req.user?.id;
-//     if (!userId) {
-//       return {
-//         status: "failed",
-//         message: "Unauthorized",
-//       };
-//     }
-//     const reqBody = { ...req.body };
-//     // 🔒 STRICT: User cannot update role
-//     if ("role" in reqBody) {
-//       delete reqBody.role;
-//     }
-//     const user = await User.findById(userId);
-//     if (!user) {
-//       return {
-//         status: "failed",
-//         message: "User not found",
-//       };
-//     }
-//     const data = await User.updateOne(
-//       { _id: userId },
-//       { $set: reqBody }
-//     );
-//     return {
-//       status: "success",
-//       message: "Profile updated successfully",
-//       data,
-//     };
-//   } catch (error: any) {
-//     return {
-//       status: "failed",
-//       message: error.message,
-//     };
-//   }
-// };
 const userSelfUpdateService = async (req) => {
     try {
         const userId = req.user?.id;
@@ -526,40 +533,6 @@ const searchUsersService = async (searchTerm) => {
     return users;
 };
 exports.searchUsersService = searchUsersService;
-// export const ProxysetService = async (req: Request) => {
-//   try {
-//     const userId = req.user?.id; 
-//     const ProxysetUserId = req.params.proxysetId;
-//     if (!userId || !ProxysetUserId || !mongoose.Types.ObjectId.isValid(userId) || !mongoose.Types.ObjectId.isValid(ProxysetUserId)) {
-//       return { status: 'failed', message: 'Invalid user or followed user ID' };
-//     }
-//     if (userId === ProxysetUserId) {
-//       return { status: 'failed', message: "You cannot follow yourself" };
-//     }
-//     const ProxysetUserIdObjectId = new mongoose.Types.ObjectId(ProxysetUserId);
-//     const user = await User.findById(userId);
-//     if (!user) {
-//       return { status: 'failed', message: 'User not found' };
-//     }
-//     const followedUser = await User.findById(ProxysetUserIdObjectId);
-//     if (!followedUser) {
-//       return { status: 'failed', message: "Followed user not found" };
-//     }
-//     if (user.proxysetId.length >= 2) {
-//       user.proxysetId[0] = ProxysetUserIdObjectId; 
-//       await user.save();
-//       return { status: 'success', message: 'User followed successfully, updated first ProxySet', data: user };
-//     }
-//     if (user.proxysetId.includes(ProxysetUserIdObjectId)) {
-//       return { status: 'failed', message: "You are already following this user" };
-//     }
-//     user.proxysetId.push(ProxysetUserIdObjectId);
-//     await user.save();
-//     return { status: 'success', message: 'User followed successfully', data: user };
-//   } catch (error) {
-//       return {status:'failed', data: error};
-//   }
-// };
 const ProxysetService = async (req) => {
     try {
         const userId = req.user?.id;
@@ -690,7 +663,6 @@ const getUserFullProfileService = async (userId) => {
     return result[0] || null;
 };
 exports.getUserFullProfileService = getUserFullProfileService;
-//proxysetId  data 
 const getAllOwnUserDataService = async (loggedInUserId) => {
     const user = await user_model_1.User.findById(loggedInUserId);
     if (!user)
@@ -1996,6 +1968,48 @@ const adminUpdateUserService = async (req) => {
     }
 };
 exports.adminUpdateUserService = adminUpdateUserService;
+// Service to get deactivations with filtering and pagination
+const getDeactivationsService = async (query) => {
+    const state = query.state ?? "all";
+    const pageNo = Math.max(Number(query.pageNo) || 1, 1);
+    const perPage = Math.min(Math.max(Number(query.perPage) || 10, 1), 100);
+    const match = {
+        role: { $in: [user_interface_1.Role.USER, user_interface_1.Role.PROXY] },
+    };
+    if (state === "scheduled") {
+        match.accountStatus = user_interface_1.AccountStatus.ACTIVE;
+        match.deactivationRequestedAt = { $ne: null };
+    }
+    else if (state === "deactivated") {
+        match.accountStatus = user_interface_1.AccountStatus.DEACTIVATED;
+    }
+    else {
+        match.$or = [
+            { accountStatus: user_interface_1.AccountStatus.ACTIVE, deactivationRequestedAt: { $ne: null } },
+            { accountStatus: user_interface_1.AccountStatus.DEACTIVATED },
+        ];
+    }
+    if (query.search?.trim()) {
+        const rx = new RegExp(query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+        match.email = rx;
+    }
+    const [rows, total] = await Promise.all([
+        user_model_1.User.find(match)
+            .select("email role accountStatus deactivationSource deactivationRequestedAt deactivationScheduledFor deactivatedAt deletionScheduledFor")
+            .sort({ deactivationRequestedAt: -1, deactivatedAt: -1 })
+            .skip((pageNo - 1) * perPage)
+            .limit(perPage)
+            .lean(),
+        user_model_1.User.countDocuments(match),
+    ]);
+    return {
+        rows,
+        total,
+        currentPage: pageNo,
+        totalPages: Math.max(Math.ceil(total / perPage), 1),
+    };
+};
+exports.getDeactivationsService = getDeactivationsService;
 const getCountsService = async (req) => {
     try {
         const now = new Date();

@@ -6,7 +6,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.userRoutes = void 0;
 const express_1 = __importDefault(require("express"));
 const user_controller_1 = require("./user.controller");
-const auth_middleware_1 = require("./../../middleware/auth.middleware");
+const connection_controller_1 = require("../connections/connection.controller");
+const auth_middleware_1 = require("../../middleware/auth.middleware");
 const router = express_1.default.Router();
 // User Registration 
 router.post("/registerUser", user_controller_1.registerUser);
@@ -28,9 +29,13 @@ router.get("/account-status", auth_middleware_1.auth, user_controller_1.getAccou
 router.post("/codeverify", user_controller_1.codeverify);
 // codeverify  routes
 router.post("/auth/forgot-password", user_controller_1.forgotPasswordController);
+// Account deactivation request
+router.post("/account-deactivation-request", auth_middleware_1.auth, user_controller_1.adminUpdateUser);
 // router.get("/alldata-percentage/:userId",auth, alldatapercentage);
 // proxyset user
 router.post("/proxyset/:proxysetId", auth_middleware_1.auth, user_controller_1.ProxysetController);
+// proxy sign up 
+router.post("/proxy-signup", connection_controller_1.proxySignup);
 router.get("/getAllProxyset/:id", auth_middleware_1.auth, user_controller_1.getAllProxysetController);
 // GET all user data (HomeAuto + Medical + Financial)
 router.get("/proxyset-call-api/:userId", auth_middleware_1.auth, user_controller_1.getAllUserDataController);

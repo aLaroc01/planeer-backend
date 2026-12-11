@@ -43,22 +43,6 @@ declare global {
 }
 
 
-//  export const existingUser=async (phoneNumber: string, email: string, password: string) => {
-//     // Check if user already exists
-//     const user = await User.findOne({ $or: [{ phoneNumber }, { email }] });
-//     if (user) {
-//         throw new Error("User already exists");
-//     }
-
-//     const hsedpassword = await bcrypt.hash(password, 10);
-
-//     // Create new user
-//     const newUser = new User({ phoneNumber, email, password:hsedpassword });
-//     await newUser.save();
-
-//     return newUser;
-
-// }
 
 export class AccountStatusWorkflowError extends Error {
   constructor(
@@ -69,6 +53,8 @@ export class AccountStatusWorkflowError extends Error {
     this.name = "AccountStatusWorkflowError";
   }
 }
+
+
 
 export const createAccountStatusRequestService = async (
   req: Request,
@@ -307,8 +293,7 @@ export const existingUser = async (body: any) => {
 
 
 
-
-//
+// Service to handle sending verification emails to users
 export const sendVerificationEmail = async (user: { _id: unknown; email: string }) => {
   const { token, tokenHash, expiresAt } = createVerificationToken();
 
@@ -334,6 +319,8 @@ export const sendVerificationEmail = async (user: { _id: unknown; email: string 
      <p>This link expires in 24 hours. If you didn't create an account, you can ignore this email.</p>`,
   );
 };
+
+
 
 export const verifyEmail = async (token: string) => {
   if (!/^[a-f0-9]{64}$/.test(token)) {
@@ -365,6 +352,8 @@ export const verifyEmail = async (token: string) => {
   return { email: user.email };
 };
 
+
+
 export const resendVerificationEmail = async (email: string) => {
   const user = await User.findOne({
     email: String(email).trim(),
@@ -378,6 +367,7 @@ export const resendVerificationEmail = async (email: string) => {
   }
   // The caller always returns the same generic response.
 };
+
 
 
 export const LoginInUser = async (email: string, password: string) => {
@@ -438,7 +428,6 @@ export const LoginInUser = async (email: string, password: string) => {
 
 
 
-
 export const getprofileService = async (req: Request) => {
   try {
     const authenticatedId = req.user?.id;
@@ -482,8 +471,6 @@ export const getprofileService = async (req: Request) => {
     };
   }
 };
-
-
 
 
 
@@ -543,61 +530,6 @@ export const adminDeleteUserService = async (req: Request) => {
     };
   }
 };
-
-
-
-
-
-// export const userSelfUpdateService = async (req: Request) => {
-//   try {
-//     const userId = req.user?.id;
-
-//     if (!userId) {
-//       return {
-//         status: "failed",
-//         message: "Unauthorized",
-//       };
-//     }
-
-//     const reqBody = { ...req.body };
-
-//     // 🔒 STRICT: User cannot update role
-//     if ("role" in reqBody) {
-//       delete reqBody.role;
-//     }
-
-//     const user = await User.findById(userId);
-
-//     if (!user) {
-//       return {
-//         status: "failed",
-//         message: "User not found",
-//       };
-//     }
-
-//     const data = await User.updateOne(
-//       { _id: userId },
-//       { $set: reqBody }
-//     );
-
-//     return {
-//       status: "success",
-//       message: "Profile updated successfully",
-//       data,
-//     };
-//   } catch (error: any) {
-//     return {
-//       status: "failed",
-//       message: error.message,
-//     };
-//   }
-// };
-
-
-
-
-
-
 
 
 
@@ -664,8 +596,6 @@ export const userSelfUpdateService = async (req: Request) => {
 
 
 
-
-
 export const createEmptyProfileForSignedInUser = async (req: Request) => {
   try {
     const userId = req.user?.id;
@@ -716,9 +646,6 @@ export const createEmptyProfileForSignedInUser = async (req: Request) => {
 
 
 
-
-
-
 export const getallUsers = async () => {
   try {
 
@@ -729,9 +656,6 @@ export const getallUsers = async () => {
   }
 
 }
-
-
-
 
 
 
@@ -750,58 +674,6 @@ export const searchUsersService = async (searchTerm: string) => {
 };
 
 
-
-
-
-// export const ProxysetService = async (req: Request) => {
-//   try {
-//     const userId = req.user?.id; 
-//     const ProxysetUserId = req.params.proxysetId;
-
- 
-
-//     if (!userId || !ProxysetUserId || !mongoose.Types.ObjectId.isValid(userId) || !mongoose.Types.ObjectId.isValid(ProxysetUserId)) {
-//       return { status: 'failed', message: 'Invalid user or followed user ID' };
-//     }
-
-//     if (userId === ProxysetUserId) {
-//       return { status: 'failed', message: "You cannot follow yourself" };
-//     }
-
-//     const ProxysetUserIdObjectId = new mongoose.Types.ObjectId(ProxysetUserId);
-
-//     const user = await User.findById(userId);
-//     if (!user) {
-//       return { status: 'failed', message: 'User not found' };
-//     }
-//     const followedUser = await User.findById(ProxysetUserIdObjectId);
-//     if (!followedUser) {
-//       return { status: 'failed', message: "Followed user not found" };
-//     }
-
-//     if (user.proxysetId.length >= 2) {
-    
-//       user.proxysetId[0] = ProxysetUserIdObjectId; 
-
-//       await user.save();
-
-//       return { status: 'success', message: 'User followed successfully, updated first ProxySet', data: user };
-//     }
-
-    
-//     if (user.proxysetId.includes(ProxysetUserIdObjectId)) {
-//       return { status: 'failed', message: "You are already following this user" };
-//     }
-
-//     user.proxysetId.push(ProxysetUserIdObjectId);
-
-//     await user.save();
-
-//     return { status: 'success', message: 'User followed successfully', data: user };
-//   } catch (error) {
-//       return {status:'failed', data: error};
-//   }
-// };
 
 export const ProxysetService = async (req: Request) => {
   try {
@@ -847,9 +719,6 @@ export const ProxysetService = async (req: Request) => {
 
 
 
-
-
-
 export const getProxysetData = async (userId: string) => {
   try {
    
@@ -889,11 +758,6 @@ export const getProxysetData = async (userId: string) => {
     return {status:'failed', data: error};
   }
 };
-
-
-
-
-
 
 
 
@@ -962,11 +826,6 @@ export const getUserFullProfileService = async (userId: string) => {
 
 
 
-
-
-//proxysetId  data 
-
-
 export const getAllOwnUserDataService = async (loggedInUserId: string) => {
 
   const user = await User.findById(loggedInUserId);
@@ -984,8 +843,6 @@ export const getAllOwnUserDataService = async (loggedInUserId: string) => {
   ]);
 };
  
-
-
 
 
 export const getAllUserDataService = async (
@@ -1039,12 +896,7 @@ export const getUsersWhoAddedMeAsProxyService = async (
 };
 
 
-
-
-
 //admin routes
-
-
 export const adminEmailService = async (req:Request) => {
   try {
     let { email } = req.body;
@@ -2946,11 +2798,6 @@ export const getCountsService = async (req: Request) => {
 
 
 
-
-
-
-
-
 export class UserAnalysisService {
   // Daily analysis (last 7 days)
   static async getDailyAnalysis() {
@@ -3071,9 +2918,6 @@ export const getUsersWhoSetMyProxyService = async (
     };
   }
 };
-
-
-
 
 
 
